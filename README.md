@@ -140,6 +140,29 @@ Opens a workbench at `http://127.0.0.1:4300`, laid out on one screen:
   message and return code, state entries changed, and the result of every
   emitted transaction; the node's debug stream with filters.
 
+### Compliance builder
+
+`http://127.0.0.1:4300/compliance` is a second page for setting a
+compliance policy without writing code:
+
+- **Drag-and-drop rules.** Allow and deny lists, amount and volume limits,
+  allowed assets and transaction types, required fields (destination tag,
+  source tag, invoice ID, a named parameter) and a partial-payment ban,
+  each for incoming transactions, outgoing ones or both.
+- **A hook, generated.** The policy becomes a loop-free Rust hook. A rule
+  that fails rolls the transaction back with the rule's number as the return
+  code, so the reason is on the ledger.
+- **A simulated run across all the rules.** Test transactions that comply
+  with and break each rule, with every rule's outcome for each; then the
+  same transactions sent to the compiled hook on the testnet and compared
+  with the prediction.
+- **Replay by hash.** A real transaction, fetched from the testnet or (read
+  only) mainnet, evaluated against the policy.
+
+A 13-rule policy using every block compiles to 3,587 bytes; its testnet run
+of 17 transactions matched the simulator on all 17. See the book, "The
+compliance builder", for what the rules do not cover.
+
 Rust cannot be compiled in the browser, so the page talks to this local
 server, which runs cargo. It listens on 127.0.0.1 only and keeps its project
 and account keys in `.hooks-builder/` in the folder it was started from.

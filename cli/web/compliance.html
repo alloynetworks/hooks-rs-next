@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hooks-rs compliance builder</title>
+<style>
+  /* Same patina and copper as the workbench; this page is built for people
+     who set policy, not for people who write hooks. */
+  :root {
+    color-scheme: dark;
+    --bg: #0c1312; --surface: #121b1a; --raised: #18242250; --line: #233230;
+    --text: #e4ede9; --dim: #8aa19b; --faint: #5d726d;
+    --copper: #e5814a; --copper-ink: #1c0d04; --patina: #58c2a8;
+    --ok: #58c2a8; --warn: #e9b949; --err: #ef6b62;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --bg: #f3f1ea; --surface: #fbfaf5; --raised: #ffffff90; --line: #d9d5c7;
+      --text: #1d2a27; --dim: #5c6f69; --faint: #8b9a95;
+      --copper: #b9521c; --copper-ink: #fff7f0; --patina: #1f7f6b;
+      --ok: #1f7f6b; --warn: #9a6a00; --err: #c0362e;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 13px/1.45 var(--sans); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-width: 0; }
+  textarea { resize: vertical; font: 12px var(--mono); width: 100%; }
+  input::placeholder, textarea::placeholder { color: var(--faint); }
+  :focus-visible { outline: 2px solid var(--copper); outline-offset: 1px; }
+  h2 { font: 600 10px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin: 0; }
+  .btn { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; font-weight: 600; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { border-color: var(--dim); }
+  .btn.primary { background: var(--copper); border-color: var(--copper); color: var(--copper-ink); }
+  .btn.small { padding: 2px 8px; font-size: 11px; }
+  .btn.ghost { border-color: transparent; color: var(--dim); }
+  .btn.ghost:hover { color: var(--text); border-color: var(--line); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn:active:not(:disabled), .seg button:active { transform: translateY(1px); filter: brightness(.82); }
+  .btn.working { position: relative; color: transparent; pointer-events: none; }
+  .btn.working::after { content: ""; position: absolute; inset: 0; margin: auto; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--text); border-right-color: transparent; animation: spin .7s linear infinite; }
+  .btn.primary.working::after { border-color: var(--copper-ink); border-right-color: transparent; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  a { color: var(--patina); }
+  .mono { font-family: var(--mono); }
+  .dim { color: var(--dim); }
+  .grow { flex: 1; }
+
+  header { display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--surface), var(--bg)); flex-wrap: wrap; }
+  .brand { font: 700 15px var(--mono); white-space: nowrap; }
+  .brand em { font-style: normal; color: var(--copper); }
+  .brand small { font: 500 11px var(--sans); color: var(--dim); margin-left: 6px; }
+  #name { width: 240px; font-weight: 600; }
+  #rpc { width: 220px; font: 12px var(--mono); }
+  .pill { border: 1px solid var(--line); border-radius: 99px; padding: 2px 9px; font: 600 11px var(--mono); white-space: nowrap; }
+  .pill.ok { color: var(--ok); border-color: var(--ok); } .pill.err { color: var(--err); border-color: var(--err); }
+  .pill.main { background: var(--err); color: #fff; border-color: var(--err); }
+  #mainnet { margin: 0; padding: 7px 14px; background: var(--err); color: #fff; font-weight: 600; font-size: 12px; }
+  #mainnet[hidden] { display: none; }
+
+  main { display: grid; grid-template-columns: 220px minmax(0, 1fr) 540px; min-height: 0; }
+  main > section { min-height: 0; overflow: auto; }
+  #palette { border-right: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  #palette h2 { margin-top: 10px; }
+  #palette h2:first-child { margin-top: 0; }
+  .tile { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; text-align: left; background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--hue, var(--patina)); border-radius: 6px; padding: 7px 9px; cursor: grab; touch-action: none; user-select: none; }
+  .tile:hover { border-color: var(--dim); border-left-color: var(--hue, var(--patina)); }
+  .tile b { font-size: 12px; } .tile span { grid-column: 2; font-size: 11px; color: var(--dim); }
+  .tile i { font-style: normal; color: var(--hue, var(--patina)); font: 700 12px var(--mono); }
+  #palette .tools { margin-top: auto; display: flex; gap: 6px; flex-wrap: wrap; padding-top: 12px; }
+
+  #policy { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+  #policy > p { margin: 0; color: var(--dim); }
+  #policy > * { flex-shrink: 0; }
+  #rules { display: flex; flex-direction: column; gap: 8px; min-height: 120px; border: 1px dashed transparent; border-radius: 8px; padding: 2px; }
+  #rules.target { border-color: var(--copper); }
+  #rules:empty::after { content: "Drag a rule block here, or click one to add it."; color: var(--faint); border: 1px dashed var(--line); border-radius: 8px; padding: 34px; text-align: center; }
+  .rule { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--hue, var(--patina)); border-radius: 8px; padding: 8px 10px; display: grid; grid-template-columns: auto auto 1fr auto; gap: 6px 10px; align-items: center; }
+  .rule.bad { border-color: var(--err); }
+  .rule.moving { opacity: .35; }
+  .rule .grip { cursor: grab; color: var(--faint); font: 16px var(--mono); padding: 0 2px; touch-action: none; user-select: none; border: 0; background: none; }
+  .rule .tag { font: 700 11px var(--mono); color: var(--hue, var(--patina)); border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; }
+  .rule .title { font-weight: 600; }
+  .rule .ctl { display: flex; gap: 4px; align-items: center; }
+  .rule .body { grid-column: 2 / 5; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+  .rule .body label { display: flex; align-items: center; gap: 5px; color: var(--dim); font-size: 12px; }
+  .rule .body label.wide { flex-basis: 100%; align-items: flex-start; flex-direction: column; }
+  .rule .body input { width: 110px; } .rule .body input.addr { width: 290px; font: 12px var(--mono); }
+  .rule .verdict { grid-column: 2 / 5; font-size: 12px; }
+  .chip { display: inline-block; border-radius: 4px; padding: 0 6px; font: 700 10px var(--mono); text-transform: uppercase; letter-spacing: .06em; }
+  .chip.pass, .chip.accept, .chip.match { background: color-mix(in srgb, var(--ok) 22%, transparent); color: var(--ok); }
+  .chip.fail, .chip.rollback, .chip.differs { background: color-mix(in srgb, var(--err) 22%, transparent); color: var(--err); }
+  .chip.skip, .chip.local { background: color-mix(in srgb, var(--faint) 25%, transparent); color: var(--dim); }
+  .dropline { height: 3px; border-radius: 2px; background: var(--copper); margin: -2px 0; }
+  #ghost { position: fixed; z-index: 30; pointer-events: none; background: var(--surface); border: 1px solid var(--copper); border-radius: 6px; padding: 5px 10px; font-weight: 600; box-shadow: 0 6px 18px #0006; }
+  #ghost[hidden] { display: none; }
+  #build { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); display: flex; flex-direction: column; gap: 8px; position: sticky; bottom: 0; box-shadow: 0 -8px 16px var(--bg); }
+  #build .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  #build pre { margin: 0; max-height: 320px; overflow: auto; font: 11px/1.5 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  #check.err { color: var(--err); } #check.ok { color: var(--ok); }
+
+  #side { border-left: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; }
+  .seg { display: flex; border-bottom: 1px solid var(--line); }
+  .seg button { flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; padding: 9px 4px; font-weight: 600; font-size: 12px; color: var(--dim); cursor: pointer; }
+  .seg button.on { color: var(--text); border-bottom-color: var(--copper); }
+  .view { display: none; padding: 12px; flex-direction: column; gap: 9px; overflow: auto; min-height: 0; flex: 1; }
+  .view.on { display: flex; }
+  .view p { margin: 0; color: var(--dim); font-size: 12px; }
+  .field { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 6px 8px; align-items: center; }
+  .field > label { color: var(--dim); font-size: 12px; }
+  .field input, .field select { width: 100%; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font: 600 10px var(--mono); color: var(--dim); text-transform: uppercase; letter-spacing: .06em; position: sticky; top: 0; background: var(--surface); }
+  td.cell { text-align: center; padding: 4px 1px; }
+  #run-table { overflow-x: auto; }
+  #run-table th:nth-child(n+4) { padding: 4px 2px; }
+  #run-table td:first-child { min-width: 150px; } #run-table td:nth-child(3) { min-width: 104px; }
+  tbody tr { cursor: pointer; } tbody tr:hover { background: var(--raised); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); opacity: .35; }
+  .dot.pass { background: var(--ok); opacity: 1; } .dot.fail { background: var(--err); opacity: 1; border-radius: 2px; }
+  .dot.decides { outline: 2px solid var(--err); outline-offset: 1px; }
+  .result { border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
+  .result ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+  .result li { display: grid; grid-template-columns: 38px 46px 1fr; gap: 6px; font-size: 12px; }
+  .log { font: 11px/1.6 var(--mono); white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; max-height: 260px; overflow: auto; }
+  .log[hidden] { display: none; }
+  footer { border-top: 1px solid var(--line); padding: 5px 14px; font-size: 12px; color: var(--dim); min-height: 28px; }
+  footer.err { color: var(--err); } footer.ok { color: var(--ok); }
+  @media (max-width: 1180px) { body { height: auto; grid-template-rows: auto; } main { grid-template-columns: 190px minmax(0, 1fr); } #side { grid-column: 1 / 3; border-left: 0; border-top: 1px solid var(--line); } }
+  @media (max-width: 640px) { main { grid-template-columns: minmax(0, 1fr); } #side, #palette { grid-column: 1; border-right: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">hooks<em>-rs</em><small>compliance builder</small></div>
+  <input id="name" aria-label="Policy name" placeholder="Policy name">
+  <span class="grow"></span>
+  <input id="rpc" aria-label="Node address" value="https://xahau-test.net" spellcheck="false">
+  <span id="network" class="pill">…</span>
+  <a href="/">Workbench</a>
+</header>
+<p id="mainnet" hidden>This node is Xahau mainnet. Installing a policy there is real and costs real XAH. Test runs are refused.</p>
+
+<main>
+  <section id="palette" aria-label="Rule blocks"></section>
+
+  <section id="policy">
+    <h2>Policy</h2>
+    <p>Rules are checked from top to bottom on every transaction of the regulated account. The first rule that fails rejects the transaction, and its number is recorded on the ledger as the reason.</p>
+    <div id="rules" aria-label="Rules of the policy"></div>
+    <div id="build">
+      <div class="row">
+        <h2>Hook</h2>
+        <span id="check" class="dim">Add a rule to begin.</span>
+        <span class="grow"></span>
+        <button class="btn small" id="build-btn">Build</button>
+        <button class="btn small ghost" id="source-btn">Show source</button>
+      </div>
+      <div id="metrics" class="dim" hidden></div>
+      <pre id="source" hidden></pre>
+    </div>
+  </section>
+
+  <section id="side">
+    <nav class="seg" id="tabs">
+      <button data-view="v-run" class="on">Test run</button>
+      <button data-view="v-one">One transaction</button>
+      <button data-view="v-replay">Replay by hash</button>
+      <button data-view="v-install">Install</button>
+    </nav>
+
+    <div class="view on" id="v-run">
+      <p>Runs test transactions that try every rule: one that complies, then one that breaks each rule in turn. The simulation needs no ledger. The testnet run sends the same transactions to the compiled hook and compares.</p>
+      <div class="field">
+        <label for="me">Regulated account</label><select id="me"></select>
+        <label for="other">Counterparty</label><select id="other"></select>
+      </div>
+      <div class="row">
+        <button class="btn primary" id="run-local">Simulate</button>
+        <button class="btn" id="run-ledger" title="Uses position 0 of the regulated account: the hook there is replaced for the test and removed afterwards">Confirm on testnet</button>
+        <span id="run-summary" class="dim"></span>
+      </div>
+      <div id="run-notes" class="dim"></div>
+      <div id="run-table"></div>
+      <div id="run-log" class="log" hidden></div>
+    </div>
+
+    <div class="view" id="v-one">
+      <p>Describe a transaction and see what each rule makes of it. Lists are as written in the policy; volume counters start empty.</p>
+      <div class="field">
+        <label for="o-dir">Direction</label>
+        <select id="o-dir"><option value="in">Incoming to the regulated account</option><option value="out">Outgoing from the regulated account</option></select>
+        <label for="o-type">Type</label><input id="o-type" value="Payment" list="types"><datalist id="types"></datalist>
+        <label for="o-party">Counterparty</label><input id="o-party" class="mono" spellcheck="false" placeholder="r… (the counterparty of the test run if empty)">
+        <label for="o-amount">Amount</label>
+        <div class="row" style="flex-wrap:nowrap"><input id="o-amount" value="10" style="width:90px"><input id="o-currency" value="XAH" style="width:70px" aria-label="Currency"><input id="o-issuer" class="mono" placeholder="issuer, if not XAH" aria-label="Issuer" spellcheck="false"></div>
+        <label for="o-dtag">Destination tag</label><input id="o-dtag" inputmode="numeric">
+        <label for="o-stag">Source tag</label><input id="o-stag" inputmode="numeric">
+        <label for="o-invoice">Invoice ID</label><input id="o-invoice" class="mono" placeholder="64 hex digits" spellcheck="false">
+        <label for="o-params">Parameters</label><input id="o-params" class="mono" placeholder="NAME=0x01, OTHER=text" spellcheck="false">
+        <label for="o-partial">Partial payment</label><div><input type="checkbox" id="o-partial" style="width:auto"></div>
+      </div>
+      <div class="row"><button class="btn primary" id="one-btn">Evaluate</button></div>
+      <div id="one-result"></div>
+    </div>
+
+    <div class="view" id="v-replay">
+      <p>Fetch a real transaction by its hash and run it through the policy, as if the policy had been on one of its accounts. Nothing is sent; lists are as written in the policy and volume counters start empty.</p>
+      <div class="field">
+        <label for="r-net">Ledger</label>
+        <select id="r-net"><option value="https://xahau-test.net">Xahau testnet</option><option value="https://xahau.network">Xahau mainnet (read only)</option><option value="">The node at the top of the page</option></select>
+        <label for="r-hash">Transaction hash</label><input id="r-hash" class="mono" spellcheck="false" placeholder="64 hex digits">
+        <label for="r-as">Policy is on</label>
+        <select id="r-as"><option value="destination">The destination</option><option value="account">The sender</option></select>
+      </div>
+      <div class="row"><button class="btn primary" id="replay-btn">Replay</button></div>
+      <div id="replay-result"></div>
+    </div>
+
+    <div class="view" id="v-install">
+      <p>Builds the hook, installs it at position 0 of the account, then brings the lists on the ledger in line with the policy. The account must be one whose key this tool holds (add accounts in the workbench).</p>
+      <div class="field">
+        <label for="i-account">Account</label><select id="i-account"></select>
+        <label for="i-ns">Namespace</label><input id="i-ns" value="compliance" spellcheck="false">
+      </div>
+      <div class="row">
+        <button class="btn primary" id="install-btn">Build and install</button>
+        <button class="btn" id="sync-btn">Sync lists only</button>
+        <button class="btn ghost" id="state-btn">Read ledger state</button>
+      </div>
+      <div id="install-log" class="log" hidden></div>
+    </div>
+  </section>
+</main>
+<footer id="status">Ready.</footer>
+<div id="ghost" hidden></div>
+
+<script nonce="{{nonce}}">
+"use strict";
+const TOKEN = "{{token}}";
+const TESTNET = 21338, MAINNET = 21337;
+const SAMPLE = ["rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "rrrrrrrrrrrrrrrrrrrrBZbvji"];
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const short = (s, n = 6) => s && s.length > 2 * n + 1 ? s.slice(0, n) + "…" + s.slice(-n) : s;
+async function api(path, body) {
+  const res = await fetch("/api/" + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Hooks-Token": TOKEN }, body: JSON.stringify(body || {}) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+function status(text, kind = "") { const s = $("status"); s.textContent = text; s.className = kind; }
+async function working(button, work) {
+  if (button.classList.contains("working")) return;
+  button.classList.add("working");
+  try { return await work(); } catch (e) { status(e.message, "err"); markBad(e.message); }
+  finally { button.classList.remove("working"); }
+}
+const rpc = () => $("rpc").value.trim();
+let networkId = null, accounts = [];
+async function network() {
+  const pill = $("network"); pill.textContent = "…"; pill.className = "pill";
+  try { networkId = Number((await api("network", { rpc: rpc() })).network_id); }
+  catch (e) { networkId = null; pill.textContent = "unreachable"; pill.classList.add("err"); $("mainnet").hidden = true; return; }
+  pill.textContent = networkId === MAINNET ? "MAINNET" : networkId === TESTNET ? "testnet" : "network " + networkId;
+  pill.classList.add(networkId === MAINNET ? "main" : networkId === TESTNET ? "ok" : "other");
+  $("mainnet").hidden = networkId !== MAINNET;
+}
+const explorer = (hash) => networkId === TESTNET
+  ? el("a", { href: "https://testnet.xahauwin.com/tx/" + hash, target: "_blank", rel: "noopener", textContent: short(hash), title: hash })
+  : el("span", { className: "mono", textContent: short(hash), title: hash });
+
+/* ---------- the rule blocks ---------- */
+const HUE = { lists: "#58c2a8", amounts: "#e5814a", assets: "#7aa7e0", fields: "#c58be0" };
+const KINDS = {
+  allow_list: { family: "lists", group: "Allow and deny lists", title: "Allow list", hint: "Counterparty must be approved", mark: "✓", make: () => ({ direction: "in", entries: "" }) },
+  deny_list: { family: "lists", title: "Deny list", hint: "Counterparty must not be listed", mark: "✕", make: () => ({ direction: "both", entries: "" }) },
+  amount_limit: { family: "amounts", group: "Amount and volume limits", title: "Amount limit", hint: "Minimum and maximum per payment", mark: "≤", make: () => ({ direction: "in", currency: "XAH", issuer: "", min: "", max: "1000" }) },
+  volume_limit: { family: "amounts", title: "Volume limit", hint: "Cap per hour, day or week", mark: "Σ", make: () => ({ direction: "in", period: "day", scope: "account", max_count: "", max_total: "10000" }) },
+  asset_limit: { family: "assets", group: "Asset and type limits", title: "Allowed assets", hint: "Payments only in these assets", mark: "◈", make: () => ({ direction: "in", allowed: "XAH" }) },
+  type_limit: { family: "assets", title: "Allowed transaction types", hint: "Refuse every other type", mark: "⌗", make: () => ({ direction: "in", allowed: "Payment" }) },
+  required_field: { family: "fields", group: "Required fields", title: "Required field", hint: "Tag, invoice ID or parameter", mark: "#", make: () => ({ direction: "in", field: "destination_tag", param: "", above: "" }) },
+  no_partial: { family: "fields", title: "No partial payments", hint: "Refuse the partial-payment flag", mark: "½", make: () => ({ direction: "in" }) },
+};
+const lines = (text) => String(text || "").split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+const assetOf = (line) => { const [currency, issuer] = line.split(/\s+/); return issuer ? { currency, issuer } : { currency }; };
+
+let policy = { name: "", next: 1, rules: [] };
+try { const saved = JSON.parse(localStorage.getItem("hooks-compliance-policy")); if (saved && Array.isArray(saved.rules)) policy = saved; } catch (e) { /* start empty */ }
+const save = () => localStorage.setItem("hooks-compliance-policy", JSON.stringify(policy));
+
+/* The policy as the server reads it. */
+function wire() {
+  return {
+    name: policy.name,
+    rules: policy.rules.map((r) => {
+      const out = { tag: r.tag, kind: r.kind, direction: r.direction };
+      if (r.kind === "allow_list" || r.kind === "deny_list") out.entries = lines(r.entries);
+      if (r.kind === "amount_limit") Object.assign(out, { asset: r.currency && r.currency !== "XAH" ? { currency: r.currency, issuer: r.issuer } : { currency: "XAH" }, min: r.min, max: r.max });
+      if (r.kind === "volume_limit") Object.assign(out, { period: r.period, scope: r.scope, max_count: r.max_count, max_total: r.max_total });
+      if (r.kind === "asset_limit") out.allowed = lines(r.allowed).map(assetOf);
+      if (r.kind === "type_limit") out.allowed = lines(r.allowed);
+      if (r.kind === "required_field") Object.assign(out, { field: r.field, param: r.param, above: r.above });
+      return out;
+    }),
+  };
+}
+
+function addRule(kind, at = policy.rules.length) {
+  const rule = Object.assign({ tag: policy.next++, kind }, KINDS[kind].make());
+  policy.rules.splice(at, 0, rule);
+  changed(); renderRules();
+  status(`Added R${rule.tag}: ${KINDS[kind].title}.`);
+}
+function moveRule(tag, at) {
+  const from = policy.rules.findIndex((r) => r.tag === tag);
+  if (from < 0) return;
+  const [rule] = policy.rules.splice(from, 1);
+  policy.rules.splice(at > from ? at - 1 : at, 0, rule);
+  changed(); renderRules();
+}
+
+/* ---------- rendering ---------- */
+function renderPalette() {
+  const box = $("palette"); box.textContent = "";
+  for (const [kind, k] of Object.entries(KINDS)) {
+    if (k.group) box.append(el("h2", { textContent: k.group }));
+    const tile = el("button", { className: "tile", type: "button", title: "Drag into the policy, or click to add" },
+      el("i", { textContent: k.mark }), el("b", { textContent: k.title }), el("span", { textContent: k.hint }));
+    tile.dataset.kind = kind;
+    tile.style.setProperty("--hue", HUE[k.family]);
+    drag(tile, { label: k.title, drop: (at) => addRule(kind, at), click: () => addRule(kind) });
+    box.append(tile);
+  }
+  const imp = el("button", { className: "btn small", textContent: "Import", type: "button" });
+  const exp = el("button", { className: "btn small", textContent: "Export", type: "button" });
+  const clear = el("button", { className: "btn small ghost", textContent: "Clear", type: "button" });
+  exp.onclick = () => {
+    const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(policy, null, 2)], { type: "application/json" })), download: (policy.name || "policy").replace(/[^\w-]+/g, "-") + ".json" });
+    a.click(); URL.revokeObjectURL(a.href); status("Policy exported.");
+  };
+  imp.onclick = () => {
+    const input = el("input", { type: "file", accept: "application/json" });
+    input.onchange = async () => {
+      try {
+        const loaded = JSON.parse(await input.files[0].text());
+        if (!Array.isArray(loaded.rules) || loaded.rules.some((r) => !KINDS[r.kind])) throw new Error("That file is not a policy.");
+        policy = { name: loaded.name || "", rules: loaded.rules, next: Math.max(0, ...loaded.rules.map((r) => r.tag | 0)) + 1 };
+        $("name").value = policy.name; changed(); renderRules(); status("Policy imported.", "ok");
+      } catch (e) { status(e.message, "err"); }
+    };
+    input.click();
+  };
+  clear.onclick = () => { if (policy.rules.length && !confirm("Remove every rule from the policy?")) return; policy.rules = []; changed(); renderRules(); status("Policy cleared."); };
+  box.append(el("div", { className: "tools" }, imp, exp, clear));
+}
+
+function field(rule, key, label, props = {}) {
+  const input = props.options
+    ? el("select", {}, ...props.options.map(([value, text]) => el("option", { value, textContent: text })))
+    : props.area ? el("textarea", { rows: props.area, placeholder: props.placeholder || "", spellcheck: false })
+    : el("input", { placeholder: props.placeholder || "", className: props.addr ? "addr" : "", spellcheck: false });
+  input.value = rule[key] ?? "";
+  input.dataset.key = key;
+  input.oninput = input.onchange = () => { rule[key] = input.value; changed(); if (props.rerender) renderRules(); };
+  return el("label", { className: props.area ? "wide" : "" }, label, input);
+}
+const DIRECTIONS = [["in", "Incoming"], ["out", "Outgoing"], ["both", "Both directions"]];
+function renderRules() {
+  const box = $("rules"); box.textContent = "";
+  policy.rules.forEach((rule, index) => {
+    const k = KINDS[rule.kind];
+    const grip = el("button", { className: "grip", textContent: "⠿", title: "Drag to reorder", type: "button" });
+    const up = el("button", { className: "btn small ghost", textContent: "↑", title: "Move up", disabled: index === 0 });
+    const down = el("button", { className: "btn small ghost", textContent: "↓", title: "Move down", disabled: index === policy.rules.length - 1 });
+    const remove = el("button", { className: "btn small ghost", textContent: "✕", title: "Remove this rule" });
+    up.onclick = () => moveRule(rule.tag, index - 1);
+    down.onclick = () => moveRule(rule.tag, index + 2);
+    remove.onclick = () => { policy.rules.splice(index, 1); changed(); renderRules(); status(`Removed R${rule.tag}.`); };
+    const body = el("div", { className: "body" }, field(rule, "direction", "Applies to", { options: DIRECTIONS }));
+    if (rule.kind === "allow_list" || rule.kind === "deny_list")
+      body.append(field(rule, "entries", "Accounts, one per line", { area: 3, placeholder: "r…" }));
+    if (rule.kind === "amount_limit") {
+      body.append(field(rule, "currency", "Asset", { placeholder: "XAH" }));
+      body.append(field(rule, "issuer", "Issuer", { placeholder: "only for issued assets", addr: true }));
+      body.append(field(rule, "min", "Minimum"), field(rule, "max", "Maximum"));
+    }
+    if (rule.kind === "volume_limit")
+      body.append(field(rule, "period", "Per", { options: [["hour", "hour"], ["day", "day"], ["week", "week"]] }),
+        field(rule, "scope", "Counted", { options: [["account", "for the whole account"], ["counterparty", "per counterparty"]] }),
+        field(rule, "max_count", "Most payments"), field(rule, "max_total", "Most XAH"));
+    if (rule.kind === "asset_limit")
+      body.append(field(rule, "allowed", "Allowed assets, one per line: XAH, or a currency and its issuer", { area: 2, placeholder: "XAH\nUSD rIssuer…" }));
+    if (rule.kind === "type_limit")
+      body.append(field(rule, "allowed", "Allowed types, separated by commas", { area: 2, placeholder: "Payment, Invoke" }));
+    if (rule.kind === "required_field") {
+      body.append(field(rule, "field", "Field", { options: [["destination_tag", "Destination tag"], ["source_tag", "Source tag"], ["invoice_id", "Invoice ID"], ["param", "Named parameter"]], rerender: true }));
+      if (rule.field === "param") body.append(field(rule, "param", "Name", { placeholder: "REF" }));
+      body.append(field(rule, "above", "Only from XAH", { placeholder: "any amount" }));
+    }
+    const card = el("div", { className: "rule" }, grip,
+      el("span", { className: "tag", textContent: "R" + rule.tag }), el("span", { className: "title", textContent: k.title }),
+      el("div", { className: "ctl" }, up, down, remove), body, el("div", { className: "verdict", hidden: true }));
+    card.dataset.tag = rule.tag;
+    card.style.setProperty("--hue", HUE[k.family]);
+    drag(grip, { label: `R${rule.tag} ${k.title}`, drop: (at) => moveRule(rule.tag, at), source: card });
+    box.append(card);
+  });
+}
+function markBad(message) {
+  const m = /rule R(\d+)/.exec(message || "");
+  document.querySelectorAll(".rule").forEach((c) => c.classList.toggle("bad", !!m && c.dataset.tag === m[1]));
+}
+/* Show the last evaluated transaction's outcome on each rule. */
+function paint(outcome) {
+  document.querySelectorAll(".rule").forEach((card) => {
+    const r = outcome && outcome.rules.find((x) => String(x.tag) === card.dataset.tag);
+    const v = card.querySelector(".verdict");
+    v.hidden = !r; v.textContent = "";
+    if (r) v.append(el("span", { className: "chip " + r.outcome, textContent: r.outcome }), " " + r.detail);
+  });
+}
+
+/* ---------- drag and drop, on pointer events so that touch works too ---------- */
+function drag(handle, { label, drop, click, source }) {
+  handle.addEventListener("pointerdown", (down) => {
+    if (down.button) return;
+    const box = $("rules"), ghost = $("ghost");
+    let active = false, at = null, line = null;
+    const move = (e) => {
+      if (!active && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 5) return;
+      if (!active) { active = true; ghost.textContent = label; ghost.hidden = false; if (source) source.classList.add("moving"); }
+      ghost.style.left = e.clientX + 12 + "px"; ghost.style.top = e.clientY + 10 + "px";
+      const zone = $("policy").getBoundingClientRect();
+      const inside = e.clientX >= zone.left && e.clientX <= zone.right && e.clientY >= zone.top && e.clientY <= zone.bottom;
+      if (line) line.remove();
+      line = null; at = null;
+      box.classList.toggle("target", inside);
+      if (!inside) return;
+      const cards = [...box.querySelectorAll(".rule")];
+      at = cards.findIndex((c) => { const r = c.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+      if (at < 0) at = cards.length;
+      line = el("div", { className: "dropline" });
+      box.insertBefore(line, cards[at] || null);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
+      if (line) line.remove();
+      ghost.hidden = true; box.classList.remove("target");
+      if (source) source.classList.remove("moving");
+      if (active && at !== null) drop(at);
+      else if (!active && click) click();
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+    down.preventDefault();
+  });
+  // The keyboard reaches a tile as a button: Enter or Space adds the rule.
+  if (click) handle.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); click(); } });
+}
+
+/* ---------- checking and building ---------- */
+let generated = null, built = null, timer = null;
+function changed() {
+  policy.name = $("name").value; save();
+  generated = null; built = null; $("metrics").hidden = true; paint(null);
+  clearTimeout(timer); timer = setTimeout(check, 350);
+}
+async function check() {
+  const c = $("check");
+  if (!policy.rules.length) { c.textContent = "Add a rule to begin."; c.className = "dim"; $("source").textContent = ""; markBad(""); return false; }
+  try {
+    const g = await api("compliance/generate", { policy: wire() });
+    generated = g;
+    $("source").textContent = g.source;
+    c.textContent = `${policy.rules.length} rule${policy.rules.length === 1 ? "" : "s"}, valid. Fires on ${g.hook_on.length > 3 ? "every transaction type" : g.hook_on.join(", ")}.`;
+    c.className = "ok"; markBad(""); return true;
+  } catch (e) { generated = null; c.textContent = e.message; c.className = "err"; markBad(e.message); return false; }
+}
+async function build() {
+  if (built) return built;
+  if (!generated && !await check()) throw new Error($("check").textContent);
+  status("Building the hook…");
+  const r = await api("compile", { source: generated.source });
+  if (!r.ok) throw new Error("The generated hook did not compile: " + r.summary);
+  if (r.warnings.length) throw new Error("The hook breaks a ledger limit: " + r.warnings.join("; ") + ". Remove some rules.");
+  built = r;
+  const m = $("metrics"); m.hidden = false;
+  m.textContent = `Built: ${r.size.toLocaleString()} bytes (about ${(r.size * 500 / 1e6).toFixed(2)} XAH to install on the testnet), nesting ${r.depth} of ${r.limits.depth}, worst case ${r.worst_case.toLocaleString()} instructions per transaction (limit ${r.limits.worst_case.toLocaleString()}).`;
+  status("Hook built.", "ok");
+  return r;
+}
+
+/* ---------- accounts ---------- */
+async function loadAccounts() {
+  const state = await api("state");
+  accounts = state.accounts || [];
+  const types = $("types"); types.textContent = "";
+  for (const t of state.transaction_types || []) types.append(el("option", { value: t }));
+  const fill = (id, sample, pick) => {
+    const s = $(id), keep = s.value; s.textContent = "";
+    for (const a of accounts) s.append(el("option", { value: a.address, textContent: `${a.name} · ${short(a.address)}` }));
+    if (sample) s.append(el("option", { value: sample, textContent: `Sample address · ${short(sample)}` }));
+    s.value = keep || (accounts[pick] ? accounts[pick].address : sample || "");
+    if (!s.value && s.options.length) s.selectedIndex = 0;
+  };
+  fill("me", SAMPLE[0], 0); fill("other", SAMPLE[1], 1); fill("i-account", null, 0);
+  if ($("me").value === $("other").value) $("other").value = SAMPLE[1];
+}
+const held = (address) => accounts.some((a) => a.address === address);
+
+/* ---------- showing an outcome ---------- */
+function outcomeBox(outcome, heading) {
+  const box = el("div", { className: "result" });
+  box.append(el("div", {}, el("span", { className: "chip " + outcome.verdict, textContent: outcome.verdict === "accept" ? "accepted" : "rejected" }),
+    " ", el("b", { textContent: heading || outcome.message }), outcome.code ? el("span", { className: "dim", textContent: `  return code ${outcome.code}` }) : ""));
+  if (heading) box.append(el("div", { className: "dim", textContent: outcome.message }));
+  if (outcome.rules.length) box.append(el("ul", {}, ...outcome.rules.map((r) => el("li", {},
+    el("span", { className: "mono", textContent: "R" + r.tag }), el("span", { className: "chip " + r.outcome, textContent: r.outcome }), el("span", { textContent: r.detail })))));
+  return box;
+}
+
+/* ---------- test run ---------- */
+function renderRun(run, actual = {}) {
+  const box = $("run-table"); box.textContent = "";
+  const tags = policy.rules.map((r) => r.tag);
+  const head = el("tr", {}, el("th", { textContent: "Test transaction" }), el("th", { textContent: "Predicted" }), el("th", { textContent: "On testnet" }), ...tags.map((t) => el("th", { textContent: "R" + t, style: "text-align:center" })));
+  const tbody = el("tbody");
+  run.cases.forEach((c, i) => {
+    const e = c.expected;
+    const cells = tags.map((t) => {
+      const r = e.rules.find((x) => x.tag === t);
+      const dot = el("span", { className: "dot " + (r ? r.outcome : "") + (e.code === t ? " decides" : ""), title: r ? `R${t}: ${r.outcome}, ${r.detail}` : `R${t}: not reached` });
+      return el("td", { className: "cell" }, dot);
+    });
+    const a = actual[i];
+    const ledger = el("td");
+    if (c.local_only) ledger.append(el("span", { className: "chip local", textContent: "simulated only", title: c.local_only }));
+    else if (a && a.pending) ledger.textContent = "…";
+    else if (a) {
+      ledger.append(el("span", { className: "chip " + (a.match ? "match" : "differs"), textContent: a.match ? "matches" : "differs" }), " ");
+      if (a.hash) ledger.append(explorer(a.hash));
+      if (!a.match) ledger.append(el("div", { className: "dim", textContent: a.text }));
+    }
+    const amount = c.tx.amount ? `${c.tx.amount} ${c.tx.currency}` : c.tx.type;
+    const row = el("tr", { title: e.message }, el("td", {}, c.label, el("div", { className: "dim", textContent: amount })),
+      el("td", {}, el("span", { className: "chip " + e.verdict, textContent: e.verdict === "accept" ? "accept" : "reject" })), ledger, ...cells);
+    row.onclick = (ev) => { if (ev.target.closest("a")) return; paint(e); status(`${c.label}: ${e.message}`); };
+    tbody.append(row);
+  });
+  box.append(el("table", {}, el("thead", {}, head), tbody));
+  $("run-notes").textContent = run.notes.join(" ");
+}
+async function runCases(ledgerOnly) {
+  if (!policy.rules.length) throw new Error("Add a rule first.");
+  const me = $("me").value, other = $("other").value;
+  const run = await api("compliance/cases", { policy: wire(), hook_account: me, counterparty: other, ledger_only: ledgerOnly });
+  renderRun(run);
+  return { run, me, other };
+}
+$("run-local").onclick = (e) => working(e.target, async () => {
+  const { run } = await runCases(false);
+  const rejected = run.cases.filter((c) => c.expected.verdict !== "accept").length;
+  $("run-summary").textContent = `${run.cases.length} transactions: ${run.cases.length - rejected} accepted, ${rejected} rejected.`;
+  $("run-log").hidden = true;
+  status("Simulation done. Click a row to see it on the rules.", "ok");
+});
+
+async function validated(hash) {
+  for (let i = 0; i < 30; i++) {
+    await sleep(1500);
+    const t = await api("tx", { rpc: rpc(), hash });
+    if (t.validated) { t.hash = hash; return t; }
+  }
+  throw new Error("The transaction was not validated in time: " + hash);
+}
+async function send(body, log) {
+  const r = await api("transaction", Object.assign({ rpc: rpc() }, body));
+  const code = r.result.engine_result || "";
+  if (!r.result.hash || !/^(tes|tec|ter)/.test(code)) throw new Error(`The ledger refused the transaction: ${code} ${r.result.engine_result_message || ""}`);
+  if (log) log(`  sent ${short(r.result.hash)} (${code})`);
+  return await validated(r.result.hash);
+}
+const txBody = (tx) => {
+  const body = { address: tx.account, type: tx.type === "PAYMENT" ? "Payment" : "Invoke", destination: tx.destination || "", params: tx.params };
+  if (tx.type === "PAYMENT") {
+    if (tx.currency === "XAH") body.drops = Math.round(Number(tx.amount) * 1e6);
+    else Object.assign(body, { amount: tx.amount, currency: tx.currency, issuer: tx.issuer });
+    if (tx.destination_tag !== null) body.destination_tag = String(tx.destination_tag);
+    if (tx.source_tag !== null) body.source_tag = String(tx.source_tag);
+    if (tx.invoice_id) body.invoice_id = tx.invoice_id;
+  }
+  return body;
+};
+const listOp = (account, accountHex, list, present) => ({ address: account, type: "Invoke", destination: "", params: [
+  { name: "COP", value: present ? "0x01" : "0x00" }, { name: "CLIST", value: "0x" + Number(list).toString(16).padStart(2, "0") }, { name: "CACC", value: "0x" + accountHex }] });
+const accountHex = async (address) => (await api("util/account-id", { address })).hex;
+const hookResult = (t, account) => (t.executions || []).find((x) => x.account === account);
+
+$("run-ledger").onclick = (e) => working(e.target, async () => {
+  await network();
+  if (networkId !== TESTNET) throw new Error("A test run is only sent to the Xahau testnet. Point the node at the top to it.");
+  if (!held($("me").value) || !held($("other").value)) throw new Error("Both accounts must be ones this tool holds keys for. Add test accounts in the workbench.");
+  const logBox = $("run-log"); logBox.hidden = false; logBox.textContent = "";
+  const log = (line) => { logBox.textContent += line + "\n"; logBox.scrollTop = logBox.scrollHeight; };
+  const { run, me, other } = await runCases(true);
+  const hook = await build();
+  const hookOn = generated.hook_on;
+  log(`Installing the hook on ${short(me)} in a fresh namespace…`);
+  const dep = await api("deploy", { rpc: rpc(), address: me, wasm: hook.wasm, hook_on: hookOn, namespace: "cmp-test-" + Date.now(), position: 0 });
+  if (!/^tes/.test(dep.result.engine_result || "")) throw new Error("Installing failed: " + dep.result.engine_result);
+  await validated(dep.result.hash);
+  log("Installed.");
+  const otherHex = await accountHex(other);
+  const member = {}, actual = {};
+  let matches = 0;
+  try {
+    for (let i = 0; i < run.cases.length; i++) {
+      const c = run.cases[i], want = c.expected;
+      log(`${i + 1}/${run.cases.length} ${c.label}`);
+      actual[i] = { pending: true }; renderRun(run, actual);
+      for (const s of c.setup) {
+        if (!!member[s.list] === s.present) continue;
+        const t = await send(listOp(me, otherHex, s.list, s.present), null);
+        const h = hookResult(t, me);
+        if (!h || h.verdict !== "accept") throw new Error(`Could not update list R${s.list}: ${h ? h.message : t.result}`);
+        member[s.list] = s.present;
+        log(`  list R${s.list}: counterparty ${s.present ? "added" : "removed"}`);
+      }
+      const t = await send(txBody(c.tx), log);
+      const h = hookResult(t, me);
+      const match = !!h && h.verdict === want.verdict && h.code === want.code && h.message === want.message;
+      if (match) matches++;
+      actual[i] = { match, hash: t.hash, text: h ? `${h.verdict}: ${h.message} (code ${h.code})` : `no hook result (${t.result})` };
+      log(`  hook: ${h ? `${h.verdict} "${h.message}" code ${h.code}` : "no result, the ledger said " + t.result}  ${match ? "MATCHES" : "DIFFERS from the prediction"}`);
+      renderRun(run, actual);
+    }
+  } finally {
+    log("Removing the test hook…");
+    try { const r = await api("hooks/remove", { rpc: rpc(), address: me, position: 0 }); await validated(r.result.hash); log("Removed."); }
+    catch (err) { log("Could not remove it: " + err.message); }
+  }
+  $("run-summary").textContent = `${matches} of ${run.cases.length} match the simulation.`;
+  status(`Testnet run done: ${matches} of ${run.cases.length} match the simulation.`, matches === run.cases.length ? "ok" : "err");
+});
+
+/* ---------- one transaction ---------- */
+function oneTx(me) {
+  const out = $("o-dir").value === "out", party = $("o-party").value.trim() || $("other").value;
+  const type = $("o-type").value.trim() || "Payment";
+  const params = lines($("o-params").value).map((p) => { const i = p.indexOf("="); return i < 0 ? { name: p, value: "0x01" } : { name: p.slice(0, i).trim(), value: p.slice(i + 1).trim() }; });
+  return { type, account: out ? me : party, destination: out ? party : me, amount: /^payment$/i.test(type) ? $("o-amount").value.trim() : "",
+    currency: $("o-currency").value.trim() || "XAH", issuer: $("o-issuer").value.trim(), destination_tag: $("o-dtag").value.trim(), source_tag: $("o-stag").value.trim(),
+    invoice_id: $("o-invoice").value.trim(), flags: $("o-partial").checked ? 0x20000 : 0, params };
+}
+$("one-btn").onclick = (e) => working(e.target, async () => {
+  const me = $("me").value;
+  const r = await api("compliance/simulate", { policy: wire(), hook_account: me, tx: oneTx(me) });
+  $("one-result").textContent = ""; $("one-result").append(outcomeBox(r.outcome));
+  paint(r.outcome); status(r.outcome.message, r.outcome.verdict === "accept" ? "ok" : "err");
+});
+
+/* ---------- replay ---------- */
+$("replay-btn").onclick = (e) => working(e.target, async () => {
+  const box = $("replay-result"); box.textContent = "";
+  const found = await api("compliance/replay", { rpc: $("r-net").value || rpc(), hash: $("r-hash").value });
+  const tx = found.tx, me = $("r-as").value === "account" ? tx.account : tx.destination;
+  if (!me) throw new Error("That transaction has no destination. Choose the sender.");
+  const r = await api("compliance/simulate", { policy: wire(), hook_account: me, tx });
+  const amount = tx.amount ? `${tx.amount} ${tx.currency}` : "";
+  const extra = (tx.destination_tag !== null ? ` Destination tag ${tx.destination_tag}.` : "") + (tx.source_tag !== null ? ` Source tag ${tx.source_tag}.` : "") + (tx.invoice_id ? " Has an invoice ID." : "");
+  box.append(el("div", { className: "result" },
+    el("div", {}, el("b", { textContent: `${found.type} ${amount}` }), el("span", { className: "dim", textContent: `  ledger ${found.ledger}` })),
+    el("div", { className: "mono dim", textContent: `${tx.account} → ${tx.destination || "(no destination)"}` }),
+    el("div", { className: "dim", textContent: `On the ledger it ended ${found.result}${found.validated ? "" : " (not yet validated)"}.${extra}` })),
+    outcomeBox(r.outcome, r.outcome.verdict === "accept" ? "This policy would have accepted it" : "This policy would have rejected it"));
+  paint(r.outcome); status(`Replayed: ${r.outcome.message}`, r.outcome.verdict === "accept" ? "ok" : "err");
+});
+
+/* ---------- install and list sync ---------- */
+function installLog() { const b = $("install-log"); b.hidden = false; b.textContent = ""; return (line) => { b.textContent += line + "\n"; b.scrollTop = b.scrollHeight; }; }
+async function syncLists(log) {
+  const address = $("i-account").value, namespace = $("i-ns").value.trim() || "compliance";
+  if (!generated && !await check()) throw new Error($("check").textContent);
+  const wanted = generated.lists;
+  const onLedger = (await api("compliance/state", { rpc: rpc(), address, namespace })).lists;
+  let changes = 0;
+  for (const [tag, want] of Object.entries(wanted)) {
+    const have = onLedger[tag] || [];
+    const ops = [...want.filter((a) => !have.includes(a)).map((a) => [a, true]), ...have.filter((a) => !want.includes(a)).map((a) => [a, false])];
+    for (const [account, present] of ops) {
+      const t = await send(listOp(address, await accountHex(account), tag, present), null);
+      const h = hookResult(t, address);
+      if (!h || h.verdict !== "accept") throw new Error(`List R${tag}: the hook did not accept the update for ${account}: ${h ? h.message : t.result}`);
+      log(`List R${tag}: ${present ? "added" : "removed"} ${account}`); changes++;
+    }
+  }
+  log(changes ? `Lists in line with the policy (${changes} change${changes === 1 ? "" : "s"}).` : "Lists already match the policy.");
+}
+async function guardNetwork(what) {
+  await network();
+  if (networkId === null) throw new Error("The node cannot be reached.");
+  if (!$("i-account").value) throw new Error("No account to install on. Add one in the workbench.");
+  if (networkId === MAINNET && !confirm(`${what} on Xahau MAINNET? This is real, costs real XAH and cannot be undone.`)) throw new Error("Cancelled.");
+}
+$("install-btn").onclick = (e) => working(e.target, async () => {
+  await guardNetwork("Install this policy");
+  const log = installLog(), address = $("i-account").value;
+  const hook = await build();
+  log(`Installing ${hook.size} bytes on ${address}…`);
+  const dep = await api("deploy", { rpc: rpc(), address, wasm: hook.wasm, hook_on: generated.hook_on, namespace: $("i-ns").value.trim() || "compliance", position: 0 });
+  if (!/^tes/.test(dep.result.engine_result || "")) throw new Error("Installing failed: " + (dep.result.engine_result || "") + " " + (dep.result.engine_result_message || ""));
+  await validated(dep.result.hash);
+  log(`Installed in transaction ${dep.result.hash} (fee ${(dep.fee / 1e6).toFixed(6)} XAH).`);
+  await syncLists(log);
+  status("Policy installed.", "ok");
+});
+$("sync-btn").onclick = (e) => working(e.target, async () => { await guardNetwork("Update the lists"); await syncLists(installLog()); status("Lists synced.", "ok"); });
+$("state-btn").onclick = (e) => working(e.target, async () => {
+  const log = installLog();
+  const s = await api("compliance/state", { rpc: rpc(), address: $("i-account").value, namespace: $("i-ns").value.trim() || "compliance" });
+  const tags = Object.keys(s.lists);
+  if (!tags.length && !s.counters.length) log("Nothing is stored in this namespace.");
+  for (const tag of tags) log(`List R${tag}: ${s.lists[tag].length ? s.lists[tag].join(", ") : "(empty)"}`);
+  for (const c of s.counters) log(`Counter R${c.tag}${c.account ? " for " + c.account : ""}: ${c.count} payments, ${c.total} XAH in period ${c.period}`);
+  status("Read the ledger state.", "ok");
+});
+
+/* ---------- start ---------- */
+document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach((x) => { x.classList.toggle("on", x === b); $(x.dataset.view).classList.toggle("on", x === b); });
+});
+$("name").value = policy.name || "";
+$("name").oninput = changed;
+$("rpc").onchange = network;
+$("build-btn").onclick = (e) => working(e.target, build);
+$("source-btn").onclick = () => { const s = $("source"); s.hidden = !s.hidden; $("source-btn").textContent = s.hidden ? "Show source" : "Hide source"; };
+renderPalette(); renderRules(); check();
+loadAccounts().catch((e) => status(e.message, "err"));
+network();
+</script>
+</body>
+</html>

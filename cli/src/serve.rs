@@ -9,8 +9,8 @@
 //! Content-Security-Policy refuses anything the server did not send.
 
 use crate::{
-    agent, chain, hex_or_text, namespace_bytes, quote_fee, rpc, set_agent, set_hook, submit, wasm,
-    write_private, xrpl, HookOptions, TARGET,
+    agent, chain, compliance, hex_or_text, namespace_bytes, quote_fee, rpc, set_agent, set_hook,
+    submit, wasm, write_private, xrpl, HookOptions, TARGET,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -22,6 +22,7 @@ use std::process::Command;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const PAGE: &str = include_str!("../web/index.html");
+const COMPLIANCE_PAGE: &str = include_str!("../web/compliance.html");
 
 /// The Monaco editor (MIT, see `web/vendor/monaco/LICENSE`), served under
 /// `/vs/`. Only the files the page needs: the editor, its worker, its icon
@@ -213,7 +214,16 @@ fn route(state: &mut State, request: &mut Request) -> Reply {
     }
     let url = request.url().to_string();
     let get = request.method() == &Method::Get;
-    if get && (url == "/" || url.starts_with("/?")) {
+    let page = if !get {
+        None
+    } else if url == "/" || url.starts_with("/?") {
+        Some(PAGE)
+    } else if url == "/compliance" || url.starts_with("/compliance?") {
+        Some(COMPLIANCE_PAGE)
+    } else {
+        None
+    };
+    if let Some(page) = page {
         // Scripts run only if this server sent them: the page's own script
         // carries a nonce made for this response, everything else must come
         // from this origin. The page may connect to this server and to the
@@ -229,7 +239,7 @@ fn route(state: &mut State, request: &mut Request) -> Reply {
              worker-src 'self'; connect-src 'self' ws: wss:; base-uri 'none'; \
              frame-ancestors 'none'"
         );
-        let page = PAGE
+        let page = page
             .replace("{{token}}", &state.token)
             .replace("{{nonce}}", &nonce);
         return (200, "text/html; charset=utf-8", page.into(), Some(policy));
@@ -463,6 +473,10 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                             body["drops"].as_u64().context("an amount is required")?,
                         ),
                     },
+                    destination_tag: match opt("destination_tag") {
+                        Some(tag) => Some(tag.parse().context("the destination tag is a number")?),
+                        None => None,
+                    },
                     source_tag: match opt("source_tag") {
                         Some(tag) => Some(tag.parse().context("the source tag is a number")?),
                         None => None,
@@ -597,11 +611,65 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             let info = rpc(text(body, "rpc")?, "server_info", json!({}))?;
             Ok(json!({ "network_id": info["info"]["network_id"] }))
         }
+        "/api/compliance/generate" => {
+            let policy = compliance::Policy::parse(&body["policy"])?;
+            Ok(json!({
+                "source": compliance::source(&policy),
+                "hook_on": policy.hook_on(),
+                "lists": policy.lists().to_json()["lists"],
+            }))
+        }
+        "/api/compliance/simulate" => {
+            let policy = compliance::Policy::parse(&body["policy"])?;
+            let me = xrpl::decode_address(text(body, "hook_account")?)
+                .context("the regulated account is not an address")?;
+            let tx = compliance::Tx::parse(&body["tx"])?;
+            // Without a state, the lists are as the policy describes them.
+            let mut sim = if body["state"].is_object() {
+                compliance::SimState::parse(&body["state"])?
+            } else {
+                policy.lists()
+            };
+            let time = body["time"].as_u64().unwrap_or_else(ledger_time);
+            let outcome = compliance::evaluate(&policy, &me, &tx, &mut sim, time);
+            Ok(json!({ "outcome": outcome.to_json(), "state": sim.to_json(), "tx": tx.to_json() }))
+        }
+        "/api/compliance/cases" => {
+            let policy = compliance::Policy::parse(&body["policy"])?;
+            let me = xrpl::decode_address(text(body, "hook_account")?)
+                .context("the regulated account is not an address")?;
+            let other = xrpl::decode_address(text(body, "counterparty")?)
+                .context("the counterparty is not an address")?;
+            if me == other {
+                bail!("the counterparty must differ from the regulated account");
+            }
+            Ok(compliance::cases(
+                &policy,
+                &me,
+                &other,
+                body["time"].as_u64().unwrap_or_else(ledger_time),
+                body["ledger_only"] == true,
+            ))
+        }
+        "/api/compliance/replay" => compliance::replay(text(body, "rpc")?, text(body, "hash")?),
+        "/api/compliance/state" => compliance::ledger_state(
+            text(body, "rpc")?,
+            text(body, "address")?,
+            &namespace_bytes(text(body, "namespace")?)?,
+        ),
         "/api/util/account-id" => Ok(json!({
             "hex": hex::encode_upper(xrpl::decode_address(text(body, "address")?.trim())?),
         })),
         _ => bail!("unknown endpoint {url}"),
     }
+}
+
+/// The time as ledgers count it: seconds since 2000-01-01.
+fn ledger_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().saturating_sub(946_684_800))
+        .unwrap_or(0)
 }
 
 /// Hook parameters from the page: `[{ "name": .., "value": .. }]`, each side

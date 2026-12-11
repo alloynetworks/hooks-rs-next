@@ -427,6 +427,7 @@ pub enum Kind {
         destination: [u8; 20],
         amount: Amount,
         source_tag: Option<u32>,
+        destination_tag: Option<u32>,
         invoice_id: Option<[u8; 32]>,
     },
     Invoke {
@@ -483,6 +484,14 @@ impl SimpleTx {
         }
         field_id(&mut o, 2, 4); // Sequence
         o.extend(self.sequence.to_be_bytes());
+        if let Kind::Payment {
+            destination_tag: Some(tag),
+            ..
+        } = &self.kind
+        {
+            field_id(&mut o, 2, 14); // DestinationTag
+            o.extend(tag.to_be_bytes());
+        }
         field_id(&mut o, 2, 27); // LastLedgerSequence
         o.extend(self.last_ledger_sequence.to_be_bytes());
         if let Kind::SignerListSet { quorum, .. } = &self.kind {
@@ -652,6 +661,7 @@ mod tests {
                 destination: [7; 20],
                 amount: Amount::Drops(1_000_000),
                 source_tag: None,
+                destination_tag: None,
                 invoice_id: None,
             },
             params: Vec::new(),

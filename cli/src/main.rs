@@ -1,5 +1,6 @@
 //! `hooks`: create, build and deploy Xahau hooks written in Rust.
 
+mod compliance;
 mod serve;
 mod wasm;
 mod xrpl;
@@ -251,6 +252,7 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
                     destination: destination.context("a payment needs --to <address>")?,
                     amount: issued.unwrap_or(xrpl::Amount::Drops((xah * 1e6).round() as u64)),
                     source_tag,
+                    destination_tag: None,
                     invoice_id: match invoice_id {
                         Some(id) => Some(
                             hex::decode(&id)
