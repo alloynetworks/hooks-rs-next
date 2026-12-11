@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hooks-rs builder</title>
+<style>
+  :root {
+    --bg: #111113; --panel: #18191b; --line: #2e3035; --text: #edeef0; --dim: #8b8d98;
+    --accent: #f76b15; --accent-text: #1a0d05; --ok: #46a758; --warn: #ffc53d; --err: #e5484d;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 13px/1.45 system-ui, sans-serif; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  .brand { font-weight: 700; letter-spacing: .02em; }
+  .brand span { color: var(--accent); }
+  .brand small { display: block; font-weight: 400; color: var(--dim); font-size: 11px; }
+  header .net { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--dim); }
+  .tabs { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .tabs button { background: none; border: 0; color: var(--dim); padding: 6px 14px; font: 600 11px system-ui; letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
+  .tabs button.on { background: var(--text); color: var(--bg); }
+  input, select, textarea { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 6px 8px; font: inherit; }
+  input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button.btn { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 6px 12px; font: 600 12px system-ui; cursor: pointer; }
+  button.btn:hover { border-color: var(--dim); }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  button.btn:disabled { opacity: .45; cursor: default; }
+  main { flex: 1; min-height: 0; display: none; }
+  main.on { display: grid; }
+  .panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-top: 1px solid var(--line); }
+  .panel + .panel { border-left: 1px solid var(--line); }
+  .panel > h2 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 14px; font: 600 11px system-ui; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); border-bottom: 1px solid var(--line); }
+  .panel > h2 .spacer { flex: 1; }
+  .panel > h2 button { background: none; border: 0; color: var(--text); font: 600 12px system-ui; cursor: pointer; text-transform: none; letter-spacing: 0; }
+  .body { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; }
+  .log { font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
+  .log div { padding: 1px 0; }
+  .log .ok { color: var(--ok); } .log .warn { color: var(--warn); } .log .err { color: var(--err); } .log .dim { color: var(--dim); }
+
+  #develop { grid-template: minmax(0, 1fr) 200px / 230px minmax(0, 1fr); }
+  #develop .side { grid-row: 1 / 3; border-top: 0; }
+  #develop .editor { border-top: 0; }
+  #develop .devlog { grid-column: 2; }
+  .tpl { display: block; width: 100%; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; color: var(--text); padding: 8px; cursor: pointer; font: inherit; }
+  .tpl:hover { border-color: var(--line); background: var(--panel); }
+  .tpl.on { border-color: var(--accent); }
+  .tpl b { font: 600 12px var(--mono); overflow-wrap: anywhere; }
+  #tpl-filter { width: 100%; margin-bottom: 8px; }
+  .group > summary { cursor: pointer; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 8px 4px 4px; }
+  .group > summary span { float: right; }
+  .tpl[hidden], .group[hidden] { display: none; }
+  .tpl small { display: block; color: var(--dim); margin-top: 2px; }
+  #editor { flex: 1; min-height: 0; }
+  #editor textarea { width: 100%; height: 100%; border: 0; border-radius: 0; resize: none; font: 13px/1.5 var(--mono); padding: 12px; tab-size: 4; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--line); border-radius: 99px; padding: 1px 9px; font: 11px var(--mono); color: var(--dim); text-transform: none; letter-spacing: 0; }
+  .chip.ok { color: var(--ok); border-color: var(--ok); } .chip.warn { color: var(--warn); border-color: var(--warn); }
+
+  #deploy, #test { grid-template: minmax(0, 1fr) 220px / minmax(0, 1fr) minmax(0, 1fr); }
+  #deploy .form, #test .form { border-top: 0; }
+  #deploy .accounts, #test .accounts { border-top: 0; }
+  #deploy .deploylog { grid-column: 1 / 3; border-left: 0; }
+  .row { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px; align-items: center; margin-bottom: 10px; }
+  .row label { color: var(--dim); text-align: right; }
+  .row > div { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row input[type=text], .row input[type=number], .row select { flex: 1; min-width: 0; }
+  .types { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 10px; max-height: 150px; overflow: auto; border: 1px solid var(--line); border-radius: 5px; padding: 8px; width: 100%; font: 11px var(--mono); }
+  .types label { color: var(--text); text-align: left; display: flex; gap: 6px; align-items: center; }
+  .acct { display: flex; align-items: baseline; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .acct b { min-width: 60px; }
+  .acct code { font: 12px var(--mono); color: var(--dim); word-break: break-all; }
+  .acct .bal { color: var(--ok); font: 12px var(--mono); }
+  .acct .acts { margin-left: auto; display: flex; gap: 6px; }
+  .acct .acts button { padding: 2px 8px; font-size: 11px; }
+  .acct .hooks { flex-basis: 100%; color: var(--dim); font: 11px var(--mono); }
+  .empty { color: var(--dim); text-align: center; padding: 30px 10px; }
+  .note { color: var(--dim); margin: 0 0 12px; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 18px; width: min(420px, 90vw); }
+  dialog::backdrop { background: rgba(0, 0, 0, .6); }
+  dialog h3 { margin: 0 0 6px; font-size: 14px; }
+  dialog p { margin: 0 0 12px; color: var(--dim); }
+  dialog label { display: block; color: var(--dim); margin-bottom: 10px; }
+  dialog label input { display: block; width: 100%; margin-top: 4px; }
+  dialog menu { display: flex; justify-content: flex-end; gap: 8px; margin: 14px 0 0; padding: 0; }
+  header { flex-wrap: wrap; }
+  .brand { white-space: nowrap; }
+  .panel > h2 { flex-wrap: wrap; }
+  @media (max-width: 860px) {
+    .brand small { display: none; }
+    #rpc { width: 160px; }
+    #develop { grid-template-columns: 170px minmax(0, 1fr); }
+    .row { grid-template-columns: 96px minmax(0, 1fr); }
+  }
+  @media (max-width: 600px) {
+    main.on { display: block; overflow: auto; }
+    .panel { min-height: 240px; border-left: 0 !important; }
+    #editor { height: 320px; flex: none; }
+    header .net { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">hooks<span>-rs</span> builder<small>Xahau hooks in Rust</small></div>
+  <div class="net">
+    <label for="rpc">Node</label>
+    <input id="rpc" type="text" size="26" spellcheck="false">
+  </div>
+  <nav class="tabs" aria-label="Views">
+    <button data-view="develop" class="on">Develop</button>
+    <button data-view="deploy">Deploy</button>
+    <button data-view="test">Test</button>
+  </nav>
+</header>
+
+<main id="develop" class="on">
+  <section class="panel side">
+    <h2>Templates</h2>
+    <div class="body">
+      <input id="tpl-filter" type="search" placeholder="Filter templates" aria-label="Filter templates">
+      <div id="templates"></div>
+    </div>
+  </section>
+  <section class="panel editor">
+    <h2><span id="filename">hook.rs</span><span class="spacer"></span>
+      <span class="chips" id="report"></span>
+      <button class="btn" id="download" disabled>Download .wasm</button>
+      <button class="btn primary" id="compile">Compile</button>
+    </h2>
+    <div id="editor"></div>
+  </section>
+  <section class="panel devlog">
+    <h2>Development log<span class="spacer"></span><button data-clear="devlog">Clear</button></h2>
+    <div class="body log" id="devlog"></div>
+  </section>
+</main>
+
+<main id="deploy">
+  <section class="panel form">
+    <h2>Set hook</h2>
+    <div class="body">
+      <p class="note" id="compiled-note"></p>
+      <div class="row"><label for="d-account">Account</label><div><select id="d-account" class="account-select"></select></div></div>
+      <div class="row"><label>Invoke on</label><div><div class="types" id="types"></div></div></div>
+      <div class="row"><label for="d-namespace">Namespace</label><div><input id="d-namespace" type="text" value="default"></div></div>
+      <div class="row"><label for="d-fee">Fee (drops)</label><div><input id="d-fee" type="number" min="0" placeholder="ask the node"></div></div>
+      <div class="row"><label></label><div><button class="btn primary" id="set-hook">Set hook</button></div></div>
+    </div>
+  </section>
+  <section class="panel accounts">
+    <h2>Accounts<span class="spacer"></span><button data-act="create">Create</button><button data-act="import">Import</button></h2>
+    <div class="body account-list"></div>
+  </section>
+  <section class="panel deploylog">
+    <h2>Deploy log<span class="spacer"></span><button data-clear="deploylog">Clear</button></h2>
+    <div class="body log" id="deploylog"></div>
+  </section>
+</main>
+
+<main id="test">
+  <section class="panel form">
+    <h2>Transaction</h2>
+    <div class="body">
+      <div class="row"><label for="t-type">Transaction type</label><div><select id="t-type"><option>Payment</option><option>Invoke</option></select></div></div>
+      <div class="row"><label for="t-account">Account</label><div><select id="t-account" class="account-select"></select></div></div>
+      <div class="row"><label for="t-destination">Destination</label><div><input id="t-destination" type="text" list="known" placeholder="r…" spellcheck="false"><datalist id="known"></datalist></div></div>
+      <div class="row" id="t-amount-row"><label for="t-amount">Amount (XAH)</label><div><input id="t-amount" type="number" min="0" step="any" value="1"></div></div>
+      <div class="row"><label></label><div><button class="btn primary" id="run-test">Run test</button></div></div>
+    </div>
+  </section>
+  <section class="panel accounts">
+    <h2>Accounts<span class="spacer"></span><button data-act="create">Create</button><button data-act="import">Import</button></h2>
+    <div class="body account-list"></div>
+  </section>
+  <section class="panel">
+    <h2>Test log<span class="spacer"></span><button data-clear="testlog">Clear</button></h2>
+    <div class="body log" id="testlog"></div>
+  </section>
+  <section class="panel">
+    <h2>Debug stream<span class="spacer"></span><select id="s-account" class="account-select"></select><button data-clear="stream">Clear</button></h2>
+    <div class="body log" id="stream"></div>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <form method="dialog">
+    <h3 id="dlg-title"></h3>
+    <p id="dlg-note"></p>
+    <div id="dlg-fields"></div>
+    <menu>
+      <button type="button" class="btn" id="dlg-cancel">Cancel</button>
+      <button class="btn primary" id="dlg-ok" value="ok">OK</button>
+    </menu>
+  </form>
+</dialog>
+
+<script>
+const TOKEN = "{{token}}";
+const $ = (id) => document.getElementById(id);
+const store = (k, v) => v === undefined ? localStorage.getItem("hooks-rs:" + k) : localStorage.setItem("hooks-rs:" + k, v);
+let accounts = [], details = {}, lastWasm = null, editor = null, monacoApi = null;
+
+async function api(path, body) {
+  const res = await fetch("/api/" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Hooks-Token": TOKEN },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function log(id, text, cls) {
+  const el = $(id), line = document.createElement("div");
+  if (cls) line.className = cls;
+  line.textContent = text;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
+const stamp = () => new Date().toLocaleTimeString();
+
+/* An in-page dialog. Resolves to the field values, or null if cancelled. */
+function ask(title, { note = "", fields = [], ok = "OK" } = {}) {
+  return new Promise((resolve) => {
+    const d = $("dlg"), box = $("dlg-fields");
+    $("dlg-title").textContent = title; $("dlg-note").textContent = note; $("dlg-ok").textContent = ok;
+    box.textContent = "";
+    for (const f of fields) {
+      const l = document.createElement("label"), i = document.createElement("input");
+      l.textContent = f.label; i.type = f.type || "text"; i.name = f.name; i.autocomplete = "off"; i.value = f.value || ""; i.spellcheck = false;
+      l.appendChild(i); box.appendChild(l);
+    }
+    $("dlg-cancel").onclick = () => d.close("cancel");
+    d.onclose = () => {
+      if (d.returnValue !== "ok") return resolve(null);
+      const out = {};
+      box.querySelectorAll("input").forEach((i) => out[i.name] = i.value.trim());
+      resolve(out);
+    };
+    d.returnValue = "";
+    d.showModal();
+  });
+}
+
+/* ---------- network ---------- */
+$("rpc").value = store("rpc") || "https://xahau-test.net";
+$("rpc").onchange = () => { store("rpc", $("rpc").value.trim()); details = {}; renderAccounts(); connectStream(); };
+const rpc = () => $("rpc").value.trim().replace(/\/+$/, "");
+const faucet = () => rpc() + "/accounts";
+const streamUrl = (address) => rpc().replace(/^http/, "ws") + "/debugstream/" + address;
+
+/* ---------- views ---------- */
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll("main").forEach((m) => m.classList.toggle("on", m.id === b.dataset.view));
+  if (editor && editor.layout) editor.layout();
+});
+document.querySelectorAll("[data-clear]").forEach((b) => b.onclick = () => $(b.dataset.clear).textContent = "");
+
+/* ---------- editor ---------- */
+const getSource = () => editor.getValue();
+function setSource(text, name) {
+  editor.setValue(text);
+  $("filename").textContent = name + ".rs";
+  store("source", text); store("name", name);
+}
+function plainEditor(initial) {
+  const ta = document.createElement("textarea");
+  ta.spellcheck = false; ta.value = initial;
+  ta.setAttribute("aria-label", "Hook source");
+  $("editor").appendChild(ta);
+  ta.oninput = () => store("source", ta.value);
+  return { getValue: () => ta.value, setValue: (v) => ta.value = v };
+}
+function startEditor(initial) {
+  return new Promise((resolve) => {
+    const fallback = () => resolve(plainEditor(initial));
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js";
+    s.onerror = fallback;
+    s.onload = () => {
+      try {
+        require.config({ paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs" } });
+        require(["vs/editor/editor.main"], () => {
+          monacoApi = monaco;
+          const ed = monaco.editor.create($("editor"), {
+            value: initial, language: "rust", theme: "vs-dark", automaticLayout: true,
+            minimap: { enabled: false }, fontSize: 13, scrollBeyondLastLine: false,
+          });
+          ed.onDidChangeModelContent(() => store("source", ed.getValue()));
+          ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, compile);
+          resolve(ed);
+        }, fallback);
+      } catch (e) { fallback(); }
+    };
+    document.head.appendChild(s);
+  });
+}
+
+/* ---------- compile ---------- */
+function chip(text, cls) {
+  const c = document.createElement("span");
+  c.className = "chip " + (cls || ""); c.textContent = text;
+  $("report").appendChild(c);
+}
+async function compile() {
+  const button = $("compile");
+  button.disabled = true; button.textContent = "Compiling…";
+  $("report").textContent = "";
+  log("devlog", `[${stamp()}] compiling ${$("filename").textContent}`, "dim");
+  try {
+    const r = await api("compile", { source: getSource() });
+    for (const d of r.diagnostics) {
+      log("devlog", (d.rendered || d.message).trimEnd(), d.level === "error" ? "err" : d.level === "warning" ? "warn" : "dim");
+    }
+    if (monacoApi) {
+      monacoApi.editor.setModelMarkers(editor.getModel(), "cargo", r.diagnostics.filter((d) => d.line).map((d) => ({
+        severity: d.level === "error" ? monacoApi.MarkerSeverity.Error : monacoApi.MarkerSeverity.Warning,
+        message: d.message, startLineNumber: d.line, startColumn: d.column, endLineNumber: d.end_line, endColumn: d.end_column,
+      })));
+    }
+    if (!r.ok) {
+      lastWasm = null;
+      log("devlog", r.summary, "err");
+    } else {
+      lastWasm = r.wasm;
+      log("devlog", `compiled: ${r.size} bytes (${r.raw_size} before stripping)`, "ok");
+      log("devlog", "imports: " + r.imports.join(" "), "dim");
+      chip(r.size + " bytes", "ok"); chip(r.functions + " functions"); chip(r.loops + " loops"); chip("depth " + r.depth);
+      for (const w of r.warnings) { log("devlog", "warning: " + w, "warn"); chip("warning", "warn"); }
+      if (!r.warnings.length) log("devlog", "checks passed: no extra functions, no unguarded loops, known imports", "ok");
+    }
+  } catch (e) {
+    lastWasm = null;
+    log("devlog", e.message, "err");
+  }
+  button.disabled = false; button.textContent = "Compile";
+  $("download").disabled = !lastWasm;
+  compiledNote();
+}
+$("compile").onclick = compile;
+$("download").onclick = () => {
+  const bytes = new Uint8Array(lastWasm.match(/../g).map((h) => parseInt(h, 16)));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([bytes], { type: "application/wasm" }));
+  a.download = $("filename").textContent.replace(/\.rs$/, "") + ".hook.wasm";
+  a.click(); URL.revokeObjectURL(a.href);
+};
+function compiledNote() {
+  $("compiled-note").textContent = lastWasm
+    ? `Ready to deploy: ${$("filename").textContent} (${lastWasm.length / 2} bytes).`
+    : "Nothing compiled yet. Compile a hook in the Develop view first.";
+  $("set-hook").disabled = !lastWasm;
+}
+
+/* ---------- accounts ---------- */
+const xah = (drops) => (Number(drops) / 1e6).toLocaleString(undefined, { maximumFractionDigits: 6 }) + " XAH";
+function renderAccounts() {
+  document.querySelectorAll(".account-select").forEach((sel) => {
+    const keep = sel.value;
+    sel.textContent = "";
+    if (!accounts.length) sel.add(new Option("no accounts", ""));
+    for (const a of accounts) sel.add(new Option(`${a.name} (${a.address.slice(0, 8)}…)`, a.address));
+    if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+  });
+  $("known").textContent = "";
+  for (const a of accounts) { const o = document.createElement("option"); o.value = a.address; o.label = a.name; $("known").appendChild(o); }
+  document.querySelectorAll(".account-list").forEach((list) => {
+    list.textContent = "";
+    if (!accounts.length) { list.innerHTML = '<div class="empty">No accounts yet. Create one, then fund it from the faucet.</div>'; return; }
+    for (const a of accounts) {
+      const d = details[a.address] || {};
+      const row = document.createElement("div"); row.className = "acct";
+      const name = document.createElement("b"); name.textContent = a.name;
+      const addr = document.createElement("code"); addr.textContent = a.address;
+      const bal = document.createElement("span"); bal.className = "bal";
+      bal.textContent = d.error ? "not funded" : d.balance != null ? xah(d.balance) : "";
+      const acts = document.createElement("span"); acts.className = "acts";
+      for (const [label, fn] of [["Fund", fund], ["Refresh", refresh], ["Remove", remove]]) {
+        const b = document.createElement("button"); b.className = "btn"; b.textContent = label;
+        b.onclick = () => fn(a); acts.appendChild(b);
+      }
+      row.append(name, addr, bal, acts);
+      if (d.hooks) {
+        const h = document.createElement("div"); h.className = "hooks";
+        h.textContent = d.hooks.length ? "hooks: " + d.hooks.map((x) => x.slice(0, 16) + "…").join(", ") : "no hooks installed";
+        row.appendChild(h);
+      }
+      list.appendChild(row);
+    }
+  });
+}
+const activeLog = () => document.querySelector("main.on").id === "test" ? "testlog" : "deploylog";
+async function refresh(a) {
+  try { details[a.address] = await api("accounts/info", { rpc: rpc(), address: a.address }); }
+  catch (e) { details[a.address] = { error: e.message }; }
+  renderAccounts();
+}
+async function fund(a) {
+  const out = activeLog();
+  log(out, `[${stamp()}] asking ${faucet()} to fund ${a.name}`, "dim");
+  try {
+    const r = await api("accounts/fund", { faucet: faucet(), address: a.address });
+    log(out, r.response.trim() || "faucet accepted the request", "ok");
+    setTimeout(() => refresh(a), 5000);
+  } catch (e) { log(out, e.message, "err"); }
+}
+async function remove(a) {
+  if (!await ask(`Remove ${a.name}?`, { note: "Its secret key is deleted from this machine.", ok: "Remove" })) return;
+  accounts = (await api("accounts/remove", { address: a.address })).accounts;
+  renderAccounts();
+}
+document.querySelectorAll("[data-act]").forEach((b) => b.onclick = async () => {
+  const creating = b.dataset.act === "create";
+  const fields = [{ name: "name", label: "Name", value: ["Alice", "Bob", "Carol", "Dave"][accounts.length] || "Account " + (accounts.length + 1) }];
+  if (!creating) fields.push({ name: "secret", type: "password", label: "ed25519 secret key (64 hex characters)" });
+  const answer = await ask(creating ? "Create account" : "Import account", { fields, ok: creating ? "Create" : "Import" });
+  if (!answer || !answer.name) return;
+  try {
+    accounts = (await api(creating ? "accounts/create" : "accounts/import", answer)).accounts;
+    renderAccounts(); connectStream();
+  } catch (e) { log(activeLog(), e.message, "err"); }
+});
+
+/* ---------- deploy and test ---------- */
+function showResult(out, r) {
+  const code = r.result.engine_result || "?";
+  log(out, `${code}: ${r.result.engine_result_message || ""} (fee ${r.fee} drops)`, code === "tesSUCCESS" ? "ok" : "err");
+  if (r.result.hash) log(out, "hash " + r.result.hash, "dim");
+}
+$("set-hook").onclick = async () => {
+  const address = $("d-account").value;
+  const hook_on = [...document.querySelectorAll("#types input:checked")].map((c) => c.value);
+  log("deploylog", `[${stamp()}] SetHook on ${address || "(no account)"} for ${hook_on.join(", ") || "(nothing)"}`, "dim");
+  try {
+    const fee = $("d-fee").value ? Number($("d-fee").value) : null;
+    showResult("deploylog", await api("deploy", { rpc: rpc(), address, hook_on, namespace: $("d-namespace").value, fee }));
+    const a = accounts.find((x) => x.address === address);
+    if (a) setTimeout(() => refresh(a), 5000);
+  } catch (e) { log("deploylog", e.message, "err"); }
+};
+$("t-type").onchange = () => $("t-amount-row").style.display = $("t-type").value === "Payment" ? "" : "none";
+$("run-test").onclick = async () => {
+  const type = $("t-type").value, address = $("t-account").value;
+  log("testlog", `[${stamp()}] ${type} from ${address || "(no account)"}`, "dim");
+  try {
+    showResult("testlog", await api("transaction", {
+      rpc: rpc(), type, address, destination: $("t-destination").value.trim(),
+      drops: Math.round(Number($("t-amount").value) * 1e6),
+    }));
+  } catch (e) { log("testlog", e.message, "err"); }
+};
+
+/* ---------- debug stream ---------- */
+let socket = null;
+function connectStream() {
+  if (socket) { socket.onclose = null; socket.close(); socket = null; }
+  const address = $("s-account").value;
+  if (!address) return;
+  try {
+    socket = new WebSocket(streamUrl(address));
+    socket.onopen = () => log("stream", "connected: " + address, "dim");
+    socket.onmessage = (m) => log("stream", String(m.data).trimEnd());
+    socket.onerror = () => log("stream", "debug stream unavailable on this node", "warn");
+  } catch (e) { log("stream", e.message, "err"); }
+}
+$("s-account").onchange = connectStream;
+
+/* ---------- start ---------- */
+(async () => {
+  const state = await api("state");
+  accounts = state.accounts;
+  const first = state.templates[0];
+  editor = await startEditor(store("source") || first.source);
+  $("filename").textContent = (store("name") || first.name) + ".rs";
+  const groups = new Map();
+  for (const t of state.templates) {
+    if (!groups.has(t.group)) {
+      const g = document.createElement("details"); g.className = "group"; g.open = groups.size === 0;
+      const sum = document.createElement("summary"), count = document.createElement("span");
+      sum.append(t.group, count); g.appendChild(sum);
+      $("templates").appendChild(g); groups.set(t.group, g);
+    }
+    const b = document.createElement("button"); b.className = "tpl";
+    b.dataset.search = (t.name + " " + t.group + " " + t.description).toLowerCase();
+    const n = document.createElement("b"); n.textContent = t.name;
+    const d = document.createElement("small"); d.textContent = t.description;
+    b.append(n, d);
+    b.onclick = async () => {
+      if (getSource() !== t.source && !await ask("Replace the editor contents?", { note: `The ${t.name} template will overwrite what is in the editor.`, ok: "Replace" })) return;
+      setSource(t.source, t.name);
+      document.querySelectorAll(".tpl").forEach((x) => x.classList.toggle("on", x === b));
+    };
+    groups.get(t.group).appendChild(b);
+  }
+  const filterTemplates = () => {
+    const q = $("tpl-filter").value.trim().toLowerCase();
+    for (const g of groups.values()) {
+      let shown = 0;
+      g.querySelectorAll(".tpl").forEach((b) => { b.hidden = !!q && !b.dataset.search.includes(q); if (!b.hidden) shown++; });
+      g.hidden = shown === 0;
+      g.querySelector("summary span").textContent = shown;
+      if (q) g.open = true;
+    }
+  };
+  $("tpl-filter").oninput = filterTemplates; filterTemplates();
+  const common = ["PAYMENT", "INVOKE", "ACCOUNT_SET", "TRUST_SET", "OFFER_CREATE", "URITOKEN_MINT"];
+  for (const name of [...common, ...state.transaction_types.filter((t) => !common.includes(t))]) {
+    const l = document.createElement("label"), c = document.createElement("input");
+    c.type = "checkbox"; c.value = name; c.checked = name === "INVOKE";
+    l.append(c, name); $("types").appendChild(l);
+  }
+  renderAccounts(); compiledNote(); connectStream();
+  log("devlog", "ready. Pick a template or write a hook, then Compile (Ctrl/Cmd+Enter).", "dim");
+})().catch((e) => log("devlog", e.message, "err"));
+</script>
+</body>
+</html>

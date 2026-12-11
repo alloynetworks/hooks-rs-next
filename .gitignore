@@ -1,0 +1,5 @@
+target/
+account.json
+book/book/
+.hooks-builder/
+bob.json

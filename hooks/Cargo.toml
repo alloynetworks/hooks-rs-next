@@ -1,0 +1,508 @@
+[package]
+name = "hooks-rs-next"
+version = "0.1.0"
+edition = "2021"
+description = "Xahau hooks in Rust: safe no_std wrappers for the complete hook API"
+license = "MIT"
+
+[features]
+default = ["panic-handler"]
+# Installs a panic handler that rolls the transaction back (wasm32 only).
+panic-handler = []
+# Functions present in the XRPLF hook-macros header but not in xahaud's.
+# The Xahau testnet rejects hooks that import them.
+legacy = []
+# Functions present only in xahaud's dev-branch header.
+unstable = []
+
+[[example]]
+name = "accept"
+crate-type = ["cdylib"]
+[[example]]
+name = "state_counter"
+crate-type = ["cdylib"]
+[[example]]
+name = "foreign_state"
+crate-type = ["cdylib"]
+[[example]]
+name = "otxn_inspect"
+crate-type = ["cdylib"]
+[[example]]
+name = "slot_balance"
+crate-type = ["cdylib"]
+[[example]]
+name = "float_math"
+crate-type = ["cdylib"]
+[[example]]
+name = "emit_payment"
+crate-type = ["cdylib"]
+[[example]]
+name = "util_keylet"
+crate-type = ["cdylib"]
+[[example]]
+name = "sto_edit"
+crate-type = ["cdylib"]
+[[example]]
+name = "hook_context"
+crate-type = ["cdylib"]
+[[example]]
+name = "ledger_info"
+crate-type = ["cdylib"]
+[[example]]
+name = "starter"
+crate-type = ["cdylib"]
+[[example]]
+name = "firewall"
+crate-type = ["cdylib"]
+[[example]]
+name = "blacklist"
+crate-type = ["cdylib"]
+[[example]]
+name = "carbon"
+crate-type = ["cdylib"]
+[[example]]
+name = "notary"
+crate-type = ["cdylib"]
+[[example]]
+name = "peggy"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_account_flags_destination_flag_guard"
+path = "examples/xahauhooks101/Basic_Account_Flags/destination_flag_guard.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_account_flags_sender_flag_guard"
+path = "examples/xahauhooks101/Basic_Account_Flags/sender_flag_guard.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_incoming_payment_accept_all"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Incoming_Payment/accept_all.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_incoming_payment_accept_incoming_iou"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Incoming_Payment/accept_incoming_iou.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_incoming_payment_accept_incoming_iou_exact"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Incoming_Payment/accept_incoming_iou_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_incoming_payment_accept_incoming_iou_max"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Incoming_Payment/accept_incoming_iou_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_incoming_payment_accept_incoming_iou_min"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Incoming_Payment/accept_incoming_iou_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_incoming_payment_accept_incoming_iou_multi"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Incoming_Payment/accept_incoming_iou_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_incoming_payment_accept_incoming_iou_only"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Incoming_Payment/accept_incoming_iou_only.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_outgoing_payment_accept_all"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Outgoing_Payment/accept_all.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_outgoing_payment_accept_outgoing_iou"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Outgoing_Payment/accept_outgoing_iou.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_outgoing_payment_accept_outgoing_iou_exact"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Outgoing_Payment/accept_outgoing_iou_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_outgoing_payment_accept_outgoing_iou_max"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Outgoing_Payment/accept_outgoing_iou_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_outgoing_payment_accept_outgoing_iou_min"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Outgoing_Payment/accept_outgoing_iou_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_outgoing_payment_accept_outgoing_iou_multi"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Outgoing_Payment/accept_outgoing_iou_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_accept_outgoing_payment_accept_outgoing_iou_only"
+path = "examples/xahauhooks101/Basic_IOU/Accept_Outgoing_Payment/accept_outgoing_iou_only.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_incoming_payment_reject_all"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Incoming_Payment/reject_all.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_incoming_payment_reject_incoming_iou"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Incoming_Payment/reject_incoming_iou.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_incoming_payment_reject_incoming_iou_exact"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Incoming_Payment/reject_incoming_iou_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_incoming_payment_reject_incoming_iou_max"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Incoming_Payment/reject_incoming_iou_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_incoming_payment_reject_incoming_iou_min"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Incoming_Payment/reject_incoming_iou_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_incoming_payment_reject_incoming_iou_multi"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Incoming_Payment/reject_incoming_iou_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_incoming_payment_reject_incoming_xah"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Incoming_Payment/reject_incoming_xah.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_outgoing_payment_reject_all"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Outgoing_Payment/reject_all.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_outgoing_payment_reject_outgoing_iou"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Outgoing_Payment/reject_outgoing_iou.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_outgoing_payment_reject_outgoing_iou_exact"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Outgoing_Payment/reject_outgoing_iou_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_outgoing_payment_reject_outgoing_iou_max"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Outgoing_Payment/reject_outgoing_iou_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_outgoing_payment_reject_outgoing_iou_min"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Outgoing_Payment/reject_outgoing_iou_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_outgoing_payment_reject_outgoing_iou_multi"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Outgoing_Payment/reject_outgoing_iou_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_iou_reject_outgoing_payment_reject_outgoing_xah"
+path = "examples/xahauhooks101/Basic_IOU/Reject_Outgoing_Payment/reject_outgoing_xah.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_install_parameters_install_parameter_admin"
+path = "examples/xahauhooks101/Basic_Install_Parameters/install_parameter_admin.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_install_parameters_install_parameter_exact"
+path = "examples/xahauhooks101/Basic_Install_Parameters/install_parameter_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_install_parameters_install_parameter_max"
+path = "examples/xahauhooks101/Basic_Install_Parameters/install_parameter_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_install_parameters_install_parameter_min"
+path = "examples/xahauhooks101/Basic_Install_Parameters/install_parameter_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_install_parameters_install_parameter_multi"
+path = "examples/xahauhooks101/Basic_Install_Parameters/install_parameter_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_invoke_parameters_invoke_parameter_admin"
+path = "examples/xahauhooks101/Basic_Invoke_Parameters/invoke_parameter_admin.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_invoke_parameters_invoke_parameter_exact"
+path = "examples/xahauhooks101/Basic_Invoke_Parameters/invoke_parameter_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_invoke_parameters_invoke_parameter_max"
+path = "examples/xahauhooks101/Basic_Invoke_Parameters/invoke_parameter_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_invoke_parameters_invoke_parameter_min"
+path = "examples/xahauhooks101/Basic_Invoke_Parameters/invoke_parameter_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_invoke_parameters_invoke_parameter_multi"
+path = "examples/xahauhooks101/Basic_Invoke_Parameters/invoke_parameter_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_incoming_payment_accept_incoming_multi"
+path = "examples/xahauhooks101/Basic_Native/Accept_Incoming_Payment/accept_Incoming_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_incoming_payment_accept_all"
+path = "examples/xahauhooks101/Basic_Native/Accept_Incoming_Payment/accept_all.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_incoming_payment_accept_incoming_exact"
+path = "examples/xahauhooks101/Basic_Native/Accept_Incoming_Payment/accept_incoming_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_incoming_payment_accept_incoming_max"
+path = "examples/xahauhooks101/Basic_Native/Accept_Incoming_Payment/accept_incoming_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_incoming_payment_accept_incoming_min"
+path = "examples/xahauhooks101/Basic_Native/Accept_Incoming_Payment/accept_incoming_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_incoming_payment_accept_incoming_only"
+path = "examples/xahauhooks101/Basic_Native/Accept_Incoming_Payment/accept_incoming_only.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_incoming_payment_accept_incoming_xah"
+path = "examples/xahauhooks101/Basic_Native/Accept_Incoming_Payment/accept_incoming_xah.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_outgoing_payment_accept_all"
+path = "examples/xahauhooks101/Basic_Native/Accept_Outgoing_Payment/accept_all.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_outgoing_payment_accept_outgoing_exact"
+path = "examples/xahauhooks101/Basic_Native/Accept_Outgoing_Payment/accept_outgoing_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_outgoing_payment_accept_outgoing_max"
+path = "examples/xahauhooks101/Basic_Native/Accept_Outgoing_Payment/accept_outgoing_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_outgoing_payment_accept_outgoing_min"
+path = "examples/xahauhooks101/Basic_Native/Accept_Outgoing_Payment/accept_outgoing_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_outgoing_payment_accept_outgoing_multi"
+path = "examples/xahauhooks101/Basic_Native/Accept_Outgoing_Payment/accept_outgoing_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_outgoing_payment_accept_outgoing_only"
+path = "examples/xahauhooks101/Basic_Native/Accept_Outgoing_Payment/accept_outgoing_only.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_accept_outgoing_payment_accept_outgoing_xah"
+path = "examples/xahauhooks101/Basic_Native/Accept_Outgoing_Payment/accept_outgoing_xah.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_incoming_payment_reject_all"
+path = "examples/xahauhooks101/Basic_Native/Reject_Incoming_Payment/reject_all.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_incoming_payment_reject_incoming_exact"
+path = "examples/xahauhooks101/Basic_Native/Reject_Incoming_Payment/reject_incoming_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_incoming_payment_reject_incoming_iou"
+path = "examples/xahauhooks101/Basic_Native/Reject_Incoming_Payment/reject_incoming_iou.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_incoming_payment_reject_incoming_max"
+path = "examples/xahauhooks101/Basic_Native/Reject_Incoming_Payment/reject_incoming_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_incoming_payment_reject_incoming_min"
+path = "examples/xahauhooks101/Basic_Native/Reject_Incoming_Payment/reject_incoming_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_incoming_payment_reject_incoming_multi"
+path = "examples/xahauhooks101/Basic_Native/Reject_Incoming_Payment/reject_incoming_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_incoming_payment_reject_incoming_xah"
+path = "examples/xahauhooks101/Basic_Native/Reject_Incoming_Payment/reject_incoming_xah.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_outgoing_payment_reject_all"
+path = "examples/xahauhooks101/Basic_Native/Reject_Outgoing_Payment/reject_all.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_outgoing_payment_reject_outgoing_exact"
+path = "examples/xahauhooks101/Basic_Native/Reject_Outgoing_Payment/reject_outgoing_exact.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_outgoing_payment_reject_outgoing_iou"
+path = "examples/xahauhooks101/Basic_Native/Reject_Outgoing_Payment/reject_outgoing_iou.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_outgoing_payment_reject_outgoing_max"
+path = "examples/xahauhooks101/Basic_Native/Reject_Outgoing_Payment/reject_outgoing_max.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_outgoing_payment_reject_outgoing_min"
+path = "examples/xahauhooks101/Basic_Native/Reject_Outgoing_Payment/reject_outgoing_min.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_outgoing_payment_reject_outgoing_multi"
+path = "examples/xahauhooks101/Basic_Native/Reject_Outgoing_Payment/reject_outgoing_multi.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_native_reject_outgoing_payment_reject_outgoing_xah"
+path = "examples/xahauhooks101/Basic_Native/Reject_Outgoing_Payment/reject_outgoing_xah.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_state_basic_state_add"
+path = "examples/xahauhooks101/Basic_State/basic_state_add.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_state_basic_state_count_decrease"
+path = "examples/xahauhooks101/Basic_State/basic_state_count_decrease.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_state_basic_state_count_increase"
+path = "examples/xahauhooks101/Basic_State/basic_state_count_increase.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_state_basic_state_counter"
+path = "examples/xahauhooks101/Basic_State/basic_state_counter.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_state_basic_state_delete"
+path = "examples/xahauhooks101/Basic_State/basic_state_delete.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_state_basic_state_execution_limit"
+path = "examples/xahauhooks101/Basic_State/basic_state_execution_limit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_state_basic_state_manager"
+path = "examples/xahauhooks101/Basic_State/basic_state_manager.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_basic_state_basic_state_toggle"
+path = "examples/xahauhooks101/Basic_State/basic_state_toggle.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_iou_admin_iou_emit"
+path = "examples/xahauhooks101/Emit_IOU/admin_iou_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_iou_hardcoded_iou_emit"
+path = "examples/xahauhooks101/Emit_IOU/hardcoded_iou_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_iou_hardcoded_multi_iou_emit"
+path = "examples/xahauhooks101/Emit_IOU/hardcoded_multi_iou_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_iou_install_iou_emit"
+path = "examples/xahauhooks101/Emit_IOU/install_iou_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_iou_install_multi_iou_emit"
+path = "examples/xahauhooks101/Emit_IOU/install_multi_iou_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_iou_invoke_iou_emit"
+path = "examples/xahauhooks101/Emit_IOU/invoke_iou_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_iou_invoke_multi_iou_emit"
+path = "examples/xahauhooks101/Emit_IOU/invoke_multi_iou_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_invoke_admin_invoke_emit"
+path = "examples/xahauhooks101/Emit_Invoke/admin_invoke_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_invoke_hardcoded_invoke_emit"
+path = "examples/xahauhooks101/Emit_Invoke/hardcoded_invoke_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_invoke_hardcoded_multi_invoke_emit"
+path = "examples/xahauhooks101/Emit_Invoke/hardcoded_multi_invoke_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_invoke_install_invoke_emit"
+path = "examples/xahauhooks101/Emit_Invoke/install_invoke_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_invoke_install_multi_invoke_emit"
+path = "examples/xahauhooks101/Emit_Invoke/install_multi_invoke_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_invoke_invoke_invoke_emit"
+path = "examples/xahauhooks101/Emit_Invoke/invoke_invoke_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_invoke_invoke_multi_invoke_emit"
+path = "examples/xahauhooks101/Emit_Invoke/invoke_multi_invoke_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_native_admin_native_emit"
+path = "examples/xahauhooks101/Emit_Native/admin_native_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_native_hardcoded_multi_native_emit"
+path = "examples/xahauhooks101/Emit_Native/hardcoded_multi_native_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_native_hardcoded_native_emit"
+path = "examples/xahauhooks101/Emit_Native/hardcoded_native_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_native_install_multi_native_emit"
+path = "examples/xahauhooks101/Emit_Native/install_multi_native_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_native_install_native_emit"
+path = "examples/xahauhooks101/Emit_Native/install_native_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_native_invoke_multi_native_emit"
+path = "examples/xahauhooks101/Emit_Native/invoke_multi_native_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_emit_native_invoke_native_emit"
+path = "examples/xahauhooks101/Emit_Native/invoke_native_emit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_iou_admin_iou_remit"
+path = "examples/xahauhooks101/Remit_IOU/admin_iou_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_iou_hardcoded_iou_remit"
+path = "examples/xahauhooks101/Remit_IOU/hardcoded_iou_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_iou_hardcoded_multi_iou_remit"
+path = "examples/xahauhooks101/Remit_IOU/hardcoded_multi_iou_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_iou_install_iou_remit"
+path = "examples/xahauhooks101/Remit_IOU/install_iou_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_iou_install_multi_iou_remit"
+path = "examples/xahauhooks101/Remit_IOU/install_multi_iou_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_iou_invoke_iou_remit"
+path = "examples/xahauhooks101/Remit_IOU/invoke_iou_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_iou_invoke_multi_iou_remit"
+path = "examples/xahauhooks101/Remit_IOU/invoke_multi_iou_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_uri_harcoded_multi_uri_remit"
+path = "examples/xahauhooks101/Remit_URI/harcoded_multi_uri_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_uri_harcoded_uri_remit"
+path = "examples/xahauhooks101/Remit_URI/harcoded_uri_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_uri_install_multi_uri_remit"
+path = "examples/xahauhooks101/Remit_URI/install_multi_uri_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_uri_install_uri_remit"
+path = "examples/xahauhooks101/Remit_URI/install_uri_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_uri_invoke_multi_uri_remit"
+path = "examples/xahauhooks101/Remit_URI/invoke_multi_uri_remit.rs"
+crate-type = ["cdylib"]
+[[example]]
+name = "xh101_remit_uri_invoke_uri_remit"
+path = "examples/xahauhooks101/Remit_URI/invoke_uri_remit.rs"
+crate-type = ["cdylib"]

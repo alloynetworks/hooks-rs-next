@@ -1,0 +1,191 @@
+# hooks-rs-next
+
+Xahau hooks in Rust: a `no_std` crate wrapping the complete hook API, a CLI
+to build and deploy hooks, a project template and a book.
+
+Written from the official C headers
+([XRPLF/hook-macros](https://github.com/XRPLF/hook-macros),
+[Xahau/xahaud `hook/`](https://github.com/Xahau/xahaud/tree/dev/hook)) and
+the public [Hooks API reference](https://xrpl-hooks.readme.io/reference/).
+
+| Path | Contents |
+| --- | --- |
+| `hooks/` | The `hooks-rs-next` crate, one example hook per API group, and Rust ports of 116 public C hooks |
+| `cli/` | The `hooks` command: `new`, `check`, `build`, `account`, `deploy`, `remove`, `send`, `serve` |
+| `template/` | The project `hooks new` creates |
+| `book/` | The guide (mdBook) |
+
+## Quickstart
+
+1. Install the wasm target:
+
+   ```bash
+   rustup target add wasm32-unknown-unknown
+   ```
+
+2. Install the CLI from this checkout:
+
+   ```bash
+   cargo install --path cli
+   ```
+
+3. Create a project (the crate is not on crates.io, so point at this checkout):
+
+   ```bash
+   hooks new my-hook --hooks-path <path-to-this-repo>/hooks
+   ```
+
+4. Build it, from inside `my-hook`:
+
+   ```bash
+   hooks build
+   ```
+
+5. Create a testnet account:
+
+   ```bash
+   hooks account
+   ```
+
+6. Install the hook:
+
+   ```bash
+   hooks deploy --hook-on INVOKE
+   ```
+
+7. Trigger it and see what it did:
+
+   ```bash
+   hooks send invoke
+   ```
+
+## API coverage
+
+Every function in both official headers has a wrapper.
+
+| Module | Host functions |
+| --- | --- |
+| `control` | `accept` `rollback` `_g` |
+| `util` | `util_raddr` `util_accid` `util_verify` `util_sha512h` `util_keylet` |
+| `sto` | `sto_subfield` `sto_subarray` `sto_emplace` `sto_erase` `sto_validate` |
+| `etxn` | `etxn_reserve` `etxn_burden` `etxn_generation` `etxn_details` `etxn_fee_base` `etxn_nonce` `emit` |
+| `float` | `float_set` `float_one` `float_multiply` `float_mulratio` `float_negate` `float_compare` `float_sum` `float_sto` `float_sto_set` `float_invert` `float_divide` `float_mantissa` `float_sign` `float_int` `float_log` `float_root` |
+| `ledger` | `fee_base` `ledger_seq` `ledger_last_time` `ledger_last_hash` `ledger_nonce` `ledger_keylet` |
+| `hook` | `hook_account` `hook_hash` `hook_param` `hook_param_set` `hook_again` `hook_skip` `hook_pos` |
+| `slot` | `slot` `slot_clear` `slot_count` `slot_set` `slot_size` `slot_subarray` `slot_subfield` `slot_type` `slot_float` `xpop_slot` |
+| `state` | `state` `state_set` `state_foreign` `state_foreign_set` |
+| `trace` | `trace` `trace_num` `trace_float` |
+| `otxn` | `otxn_burden` `otxn_generation` `otxn_field` `otxn_id` `otxn_type` `otxn_slot` `otxn_param` `meta_slot` |
+
+Two cargo features add the functions that appear in only one of the headers:
+
+- `legacy` (hook-macros only; rejected by the Xahau testnet): `float_exponent`
+  `float_exponent_set` `float_mantissa_set` `float_sign_set` `otxn_field_txt`
+  `slot_id` `trace_slot`
+- `unstable` (xahaud dev branch only; accepted by the Xahau testnet):
+  `prepare` `dice` `util_random`
+
+## Ported hooks
+
+`hooks/examples` also holds Rust ports of publicly available C hooks. Build
+or deploy one with `--example <name>`; in the web interface they are in the
+template list, grouped by source.
+
+| Source | Ports | Licence |
+| --- | --- | --- |
+| [tequdev/hooks-ide-templates](https://github.com/tequdev/hooks-ide-templates), the Hooks Builder templates: `starter`, `firewall` (+ `blacklist`), `carbon`, `notary`, `peggy` | 6 files in `hooks/examples/` | None published; each file names its source and original author |
+| [Handy4ndy/XahauHooks101](https://github.com/Handy4ndy/XahauHooks101) at commit `6a5b9b6`: all 110 hooks | `hooks/examples/xahauhooks101/`, same folders and file names; example names are `xh101_<folder>_<file>` | MIT, Copyright (c) 2025 Andy; the licence is in that folder |
+
+A port does what its original does, including behaviour that looks
+unintended; those places carry a `// Port note:` comment (108 in total)
+rather than a fix. Differences in form:
+
+- Messages are passed without the trailing NUL byte that C's `SBUF("...")`
+  includes, so they are one byte shorter.
+- Return codes taken from `__LINE__` in C are `line!()` here, so the numbers
+  differ.
+- Five XahauHooks101 files do not compile as published (a missing semicolon,
+  duplicate declarations, a misspelt macro); their ports follow the evident
+  intent.
+- Loops that only copied bytes are plain copies, and Peggy uses a single
+  exit (see the book, "Nesting depth").
+
+## Web interface
+
+```bash
+hooks serve
+```
+
+Opens a builder at `http://127.0.0.1:4300`, modelled on the Xahau Hooks
+Builder: a Develop view (editor, templates, compile log), a Deploy view
+(accounts, SetHook) and a Test view (send a transaction, debug stream).
+Rust cannot be compiled in the browser, so the page talks to this local
+server, which runs cargo. It listens on 127.0.0.1 only and keeps its project
+and account keys in `.hooks-builder/` in the folder it was started from.
+
+## Status
+
+Checked against the Xahau testnet (network 21338, build 2026.10.16), with
+real transactions:
+
+- **CLI.** `account`, `deploy` (including `--position`, `--param`,
+  `--grant`, a raw `--namespace`), `remove` and `send` (payments in XAH and
+  issued currencies, invokes with parameters and blobs, trust lines, signer
+  lists) work end to end.
+- **API.** All eleven API examples were deployed and ran to their final
+  `accept`. Separate probe hooks covered the branches those examples do not
+  take:
+  - `hook::param`, `otxn::param`, and `hook::param_set` and `hook::skip`
+    with two hooks in a chain;
+  - `otxn::meta_slot` (error in strong execution, works in weak execution
+    after `hook::again`);
+  - `ledger::keylet`, `util::verify` with a valid and an invalid signature;
+  - `etxn::prepare` followed by an emit, `ledger::dice`, `util::random`;
+  - a guarded loop, and `cbak` running and writing state;
+  - `state::foreign_set`, `foreign_get` and `foreign_delete`: refused
+    without a HookGrant (`NOT_AUTHORIZED`, -34), working with one;
+  - 28 `KeyletSpec` forms: all work except `Ticket`.
+- **Checker.** Each kind of hook `hooks build` warns about (a loop whose
+  guard is not at its start, an extra function from `==` on arrays, an extra
+  function from zeroing a large array) was also refused by the node with
+  `temMALFORMED`. The node additionally refuses deeply nested code, which the
+  checker now reports (see the book, "Nesting depth").
+- **Ported hooks.** All six Hooks Builder ports ran their scenarios with the
+  expected outcomes: Firewall with Blacklist (block, unblock, non-admin
+  refused), Carbon (1% delivered to the beneficiary), Notary (proposal,
+  endorsements, emitted at quorum, payment delivered) and Peggy (oracle
+  price read, PUSD issued for XAH, XAH returned for PUSD, a second vault by
+  source tag). All 110 XahauHooks101 ports build with no checker warnings;
+  62 had been installed with SetHook when this was written, and all 62 were
+  accepted. Twelve of them, at least one from each of the eleven
+  folders, were also triggered and did what their headers say: accept and
+  reject by amount, state counter, install and invoke parameters, the
+  account-flag guard, an emitted XAH payment, an emitted issued-currency
+  payment, an emitted Invoke, a Remit of an issued currency and a Remit
+  minting a URIToken, all delivered. The others were not triggered.
+- **Web interface.** Templates, compile, create/import/remove account, fund,
+  set hook, invoke, payment and the debug stream were clicked through
+  against the testnet; the narrow layout was checked at 390 px.
+- `xpop_slot` and the three `unstable` functions are accepted by the
+  testnet. All seven `legacy` functions are rejected (`temMALFORMED`): do
+  not enable `legacy` for this network.
+
+Host behaviour worth knowing:
+
+- `cbak` is optional. `EmitDetails` is 138 bytes for a hook with a `cbak`
+  and 116 for one without.
+- The `Ticket` keylet answers `INVALID_ARGUMENT` on this network.
+- After `state::delete`, a `state::get` in the same execution returns 0
+  bytes; in a later transaction it returns `DOESNT_EXIST`.
+- `etxn::fee_base` fails on a transaction that has no `Fee` field.
+- XFL values do not always survive `float_sto` followed by `float_sto_set`
+  bit for bit (99.99999999999999 came back as 100).
+
+Not checked:
+
+- What `xpop_slot` returns for a real Import transaction (it was only
+  called on other transaction types, where it returns an error).
+- The exact nesting limit (32 levels accepted, 35 refused).
+- Mainnet.
+- `hooks build` uses its own approximation of the ledger's rules, not the
+  official checker, and does not run `wasm-opt`.

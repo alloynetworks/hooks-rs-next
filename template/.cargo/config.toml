@@ -1,0 +1,6 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+# Keep hook code to the original wasm instruction set.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-cpu=mvp"]

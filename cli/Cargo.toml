@@ -1,0 +1,25 @@
+[package]
+name = "hooks-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Build and deploy Xahau hooks written in Rust"
+license = "MIT"
+
+[[bin]]
+name = "hooks"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+bs58 = "0.5"
+clap = { version = "4", features = ["derive"] }
+ed25519-dalek = "2"
+getrandom = "0.2"
+hex = "0.4"
+ripemd = "0.1"
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2", features = ["json"] }
+wasm-encoder = "0.221"
+wasmparser = "0.221"
+tiny_http = "0.12"
