@@ -209,7 +209,16 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             Ok(json!({ "balance": info["account_data"]["Balance"], "hooks": hooks }))
         }
         "/api/deploy" => {
-            let wasm = state.wasm.as_ref().context("compile a hook first")?;
+            // The page sends the module it compiled. The server's own copy is
+            // only the last compile from any page, which may be another tab's.
+            let sent = match body["wasm"].as_str() {
+                Some(h) => Some(hex::decode(h).context("the compiled hook is hex")?),
+                None => None,
+            };
+            let wasm = sent
+                .as_ref()
+                .or(state.wasm.as_ref())
+                .context("compile a hook first")?;
             let account = find_account(state, text(body, "address")?)?;
             let types: Vec<String> = body["hook_on"]
                 .as_array()

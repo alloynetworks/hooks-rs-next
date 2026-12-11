@@ -78,7 +78,9 @@
   .tpl[hidden], .group[hidden] { display: none; }
 
   /* editor */
-  #files { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); overflow-x: auto; min-height: 36px; }
+  #files { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); min-height: 36px; }
+  #file-tabs { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  #file-tabs::-webkit-scrollbar { display: none; }
   .file { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px; border: 0; border-right: 1px solid var(--line); background: none; cursor: pointer; font: 12px var(--mono); color: var(--dim); white-space: nowrap; }
   .file.on { color: var(--text); background: var(--surface); box-shadow: inset 0 2px 0 var(--copper); }
   .file .x { border: 0; background: none; color: var(--faint); cursor: pointer; padding: 2px 4px; border-radius: 4px; }
@@ -87,8 +89,8 @@
   .file.built .dot { visibility: visible; }
   #new-file { border: 0; background: none; color: var(--dim); cursor: pointer; padding: 0 12px; font-size: 16px; }
   #files .grow { flex: 1; }
-  #files .actions { display: flex; align-items: center; gap: 6px; padding: 4px 10px; }
-  #editor { flex: 1; min-height: 0; }
+  #files .actions { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 10px; }
+  #editor { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
   #editor textarea { width: 100%; height: 100%; border: 0; border-radius: 0; resize: none; font: 13px/1.5 var(--mono); padding: 12px; tab-size: 4; background: var(--bg); }
   #meters { display: flex; align-items: center; gap: 14px; padding: 6px 12px; border-top: 1px solid var(--line); font: 11px var(--mono); color: var(--dim); flex-wrap: wrap; min-height: 30px; }
   .meter { display: flex; align-items: center; gap: 6px; }
@@ -106,6 +108,7 @@
   .view { display: none; flex: 1; min-height: 0; flex-direction: column; }
   .view.on { display: flex; }
 
+  .foot { padding: 10px 12px; border-top: 1px solid var(--line); }
   /* forms */
   .field { margin-bottom: 12px; }
   .field > .label { display: block; margin-bottom: 5px; }
@@ -117,6 +120,7 @@
   .types label:has(input:checked) { border-color: var(--patina); color: var(--patina); }
   .types input { position: absolute; opacity: 0; pointer-events: none; }
   .types .more[hidden] { display: none; }
+  .types.all { max-height: 190px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
   .param { display: grid; grid-template-columns: minmax(0, 1fr) 84px minmax(0, 1.4fr) auto; gap: 5px; margin-bottom: 5px; }
   .param input, .param select { padding: 4px 6px; font: 12px var(--mono); }
   .param .why { grid-column: 1 / -1; color: var(--dim); font-size: 11px; margin: -2px 0 4px; }
@@ -220,7 +224,7 @@
 
   <section id="work">
     <div id="files">
-      <div id="file-tabs" style="display:flex"></div>
+      <div id="file-tabs"></div>
       <button id="new-file" title="New file" aria-label="New file">+</button>
       <span class="grow"></span>
       <div class="actions">
@@ -262,8 +266,7 @@
         <button class="btn ghost small" id="add-grant">+ Grant</button>
       </div>
       <div class="field"><label class="label" for="d-fee">Fee in drops</label><div class="line"><input id="d-fee" type="number" min="0" placeholder="ask the node"></div></div>
-      <button class="btn primary" id="set-hook">Install hook</button>
-    </div></div>
+    </div><div class="foot"><button class="btn primary" id="set-hook">Install hook</button></div></div>
 
     <div class="view" id="v-test"><div class="scroll">
       <div class="two">
@@ -284,8 +287,7 @@
         <div id="t-params"></div>
         <button class="btn ghost small" data-add="t-params">+ Parameter</button>
       </div>
-      <button class="btn primary" id="run-test">Send transaction</button>
-    </div></div>
+    </div><div class="foot"><button class="btn primary" id="run-test">Send transaction</button></div></div>
 
     <div class="view" id="v-state"><div class="scroll">
       <div class="field"><label class="label" for="st-account">Account</label><div class="line"><select id="st-account" class="account-select"></select></div></div>
@@ -354,7 +356,7 @@ const TOKEN = "{{token}}";
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k != null)); return e; };
 const store = (k, v) => v === undefined ? localStorage.getItem("hooks-rs:" + k) : localStorage.setItem("hooks-rs:" + k, v);
-let accounts = [], details = {}, lastWasm = null, builtFile = null, editor = null, monacoApi = null, templates = [];
+let accounts = [], details = {}, lastWasm = null, builtFile = null, builtSource = null, editor = null, monacoApi = null, templates = [];
 
 async function api(path, body) {
   const res = await fetch("/api/" + path, {
@@ -504,13 +506,24 @@ async function readParams(boxId) {
   return out;
 }
 /* Replaces hint-made rows with the active file's hints; rows you added stay. */
+const memo = {};          // file → box → parameter name → value typed
+let hintedFor = null;     // the file the hinted rows belong to
+let ownTypes = ["PAYMENT", "INVOKE"]; // trigger types for a file with no hint
 function applyHints() {
-  const hints = readHints(getSource());
+  const hints = readHints(getSource()), file = files[active].name;
   for (const [boxId, list] of [["d-params", hints.install], ["t-params", hints.tx]]) {
-    $(boxId).querySelectorAll('.param[data-hinted="1"]').forEach((r) => r.remove());
-    for (const h of list) addParam(boxId, { ...h, hinted: true });
+    const old = $(boxId).querySelectorAll('.param[data-hinted="1"]');
+    if (hintedFor) {
+      const kept = ((memo[hintedFor] ||= {})[boxId] = {});
+      old.forEach((r) => { const i = r.querySelectorAll("input"); kept[i[0].value] = i[1].value; });
+    }
+    old.forEach((r) => r.remove());
+    const values = (memo[file] || {})[boxId] || {};
+    for (const h of list) addParam(boxId, { ...h, hinted: true, value: values[h.name] || "" });
   }
-  if (hints.on.length) document.querySelectorAll("#types input").forEach((c) => c.checked = hints.on.includes(c.value));
+  hintedFor = file;
+  const on = hints.on.length ? hints.on : ownTypes;
+  document.querySelectorAll("#types input").forEach((c) => c.checked = on.includes(c.value));
 }
 $("add-grant").onclick = () => {
   const row = el("div", { className: "grant" },
@@ -547,13 +560,14 @@ function renderFiles() {
     }
     bar.appendChild(tab);
   });
+  bar.querySelector(".file.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 function openFile(i) {
   files[active].source = getSource();
   active = i; saveFiles();
   editor.setValue(files[i].source);
   if (monacoApi) monacoApi.editor.setModelMarkers(editor.getModel(), "cargo", []);
-  renderFiles(); applyHints();
+  renderFiles(); applyHints(); compiledNote();
 }
 function newFile(name, source) {
   files[active].source = getSource();
@@ -563,7 +577,7 @@ function newFile(name, source) {
   saveFiles(); editor.setValue(source); renderFiles(); applyHints();
 }
 $("new-file").onclick = () => newFile("hook", templates.length ? templates[0].source : "");
-function persist() { files[active].source = getSource(); saveFiles(); }
+function persist() { files[active].source = getSource(); saveFiles(); compiledNote(); }
 
 function plainEditor(initial) {
   const ta = el("textarea", { spellcheck: false, value: initial, ariaLabel: "Hook source" });
@@ -637,7 +651,7 @@ async function compile() {
       meters.append(el("span", { className: "pill err", textContent: "build failed" }), r.summary);
       status(`${file}.rs did not compile`, "err");
     } else {
-      lastWasm = r.wasm; builtFile = file;
+      lastWasm = r.wasm; builtFile = file; builtSource = source;
       log("buildlog", `compiled: ${r.size} bytes (${r.raw_size} before stripping)`, "ok");
       log("buildlog", "imports: " + r.imports.join(" "), "dim");
       meters.append(
@@ -669,11 +683,12 @@ $("download").onclick = () => {
   const a = el("a", { href: URL.createObjectURL(new Blob([bytes], { type: "application/wasm" })), download: builtFile + ".hook.wasm" });
   a.click(); URL.revokeObjectURL(a.href);
 };
+const fresh = () => !!lastWasm && builtFile === files[active].name && builtSource === getSource();
 function compiledNote() {
-  $("compiled-note").textContent = lastWasm
-    ? `Ready to install: ${builtFile}.rs, ${lastWasm.length / 2} bytes.`
-    : "Nothing compiled yet. Compile a hook first.";
-  $("set-hook").disabled = !lastWasm;
+  const file = files[active].name + ".rs";
+  $("compiled-note").textContent = fresh()
+    ? `Ready to install: ${file}, ${lastWasm.length / 2} bytes.`
+    : `Install compiles ${file} first, then installs it.`;
 }
 
 /* ---------- accounts ---------- */
@@ -779,7 +794,7 @@ async function follow(card, hash, involved, depth = 0) {
     }
     const s = t.state;
     if (s.created + s.modified + s.deleted) body.appendChild(el("div", { className: "meta", textContent: `state: ${s.created} created, ${s.modified} modified, ${s.deleted} deleted` }));
-    if (!t.executions.length && !depth) body.appendChild(el("div", { className: "meta", textContent: "no hook ran" }));
+    if (!t.executions.length && !depth && t.type !== "SetHook") body.appendChild(el("div", { className: "meta", textContent: "no hook ran" }));
     for (const a of new Set([...involved, t.account, t.destination].filter(Boolean))) refreshAddress(a);
     if ($("v-state").classList.contains("on")) loadState();
     if (!depth) status(`${t.type} ${t.result}`, good ? "ok" : "err");
@@ -823,8 +838,11 @@ $("set-hook").onclick = async () => {
     const grants = [...$("d-grants").querySelectorAll(".grant")].map((g) => ({ hash: g.children[0].value.trim(), account: g.children[1].value.trim() })).filter((g) => g.hash || g.account);
     const fee = $("d-fee").value ? Number($("d-fee").value) : null;
     const position = Number($("d-position").value) || 0;
+    // Always install what is in the open tab, as it is now.
+    if (!fresh()) { await compile(); if (!fresh()) throw new Error(`${files[active].name}.rs did not compile; nothing installed`); }
+    if (!hook_on.length) throw new Error("choose at least one transaction type under Fires on");
     status("Installing hook", "busy");
-    const r = await api("deploy", { rpc: rpc(), address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee });
+    const r = await api("deploy", { rpc: rpc(), wasm: lastWasm, address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee });
     track(r, `SetHook · ${builtFile}.rs on ${nameOf(address)} at ${position}`, [address]);
   } catch (e) { status(e.message, "err"); }
 };
@@ -997,10 +1015,13 @@ addEventListener("keydown", (e) => {
   // The usual triggers first; the rest alphabetically, which keeps families
   // (ESCROW_, URITOKEN_, …) together.
   for (const name of [...common, ...state.transaction_types.filter((t) => !common.includes(t)).sort()]) {
-    const l = el("label", { className: common.includes(name) ? "" : "more", hidden: !common.includes(name) }, el("input", { type: "checkbox", value: name, checked: name === "INVOKE" }), name);
+    const l = el("label", { className: common.includes(name) ? "" : "more", hidden: !common.includes(name) }, el("input", { type: "checkbox", value: name, checked: ownTypes.includes(name) }), name);
     $("types").appendChild(l);
   }
-  $("more-types").onclick = () => { document.querySelectorAll("#types .more").forEach((l) => l.hidden = false); $("more-types").remove(); };
+  $("types").addEventListener("change", () => {
+    if (!readHints(getSource()).on.length) ownTypes = [...document.querySelectorAll("#types input:checked")].map((c) => c.value);
+  });
+  $("more-types").onclick = () => { document.querySelectorAll("#types .more").forEach((l) => l.hidden = false); $("types").classList.add("all"); $("more-types").remove(); };
 
   renderFiles(); renderAccounts(); compiledNote(); testForm(); applyHints(); connectStream();
   for (const a of accounts) refresh(a);
