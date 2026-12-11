@@ -556,7 +556,8 @@ async function readParams(boxId) {
     else if (type === "account") v = "0x" + (await api("util/account-id", { address: raw })).hex;
     else if (/^[0-9a-f]{40}$/i.test(raw)) v = "0x" + raw;
     else if (raw.length === 3) v = "0x" + "00".repeat(12) + [...raw].map((c) => c.charCodeAt(0).toString(16)).join("") + "00".repeat(5);
-    else throw new Error(`currency ${raw} is three characters or 40 hex digits`);
+    else if (/^[\x21-\x7e]{4,20}$/.test(raw)) v = "0x" + ([...raw].map((c) => c.charCodeAt(0).toString(16)).join("") + "00".repeat(20)).slice(0, 40);
+    else throw new Error(`currency ${raw} is three characters, a name of up to 20, or 40 hex digits`);
     out.push({ name: name.value.trim(), value: v });
   }
   return out;

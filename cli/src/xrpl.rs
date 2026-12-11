@@ -406,17 +406,28 @@ pub fn issued_value(text: &str) -> Result<[u8; 8]> {
     Ok(bits.to_be_bytes())
 }
 
-/// A currency code: three characters such as `USD`, or 40 hex digits.
+/// A currency code: three characters such as `USD`, a longer name such as
+/// `EURQ`, or 40 hex digits.
+///
+/// The ledger has two forms. A three-character code sits in bytes 12 to 14
+/// of 20 zero bytes. Any other code is 20 arbitrary bytes, and by convention
+/// a name longer than three characters is its ASCII text followed by zeros,
+/// so `EURQ` is `4555525100000000000000000000000000000000`.
 pub fn currency_code(text: &str) -> Result<[u8; 20]> {
     let mut out = [0u8; 20];
-    if text.len() == 3 && text.is_ascii() && text != "XAH" && text != "XRP" {
+    let printable = text.bytes().all(|b| b.is_ascii_graphic());
+    if text.len() == 3 && printable && text != "XAH" && text != "XRP" {
         out[12..15].copy_from_slice(text.as_bytes());
     } else if text.len() == 40 {
         out.copy_from_slice(
             &hex::decode(text).map_err(|_| anyhow::anyhow!("the currency is not hex"))?,
         );
+    } else if (4..=20).contains(&text.len()) && printable {
+        out[..text.len()].copy_from_slice(text.as_bytes());
     } else {
-        bail!("`{text}` is not a currency code: use three characters or 40 hex digits");
+        bail!(
+            "`{text}` is not a currency code: use three characters, a name of up to 20, or 40 hex digits"
+        );
     }
     Ok(out)
 }
@@ -693,6 +704,17 @@ mod tests {
         );
         assert!(issued_value("-1").is_err());
         assert_eq!(currency_code("USD").unwrap()[12..15], *b"USD");
+        assert_eq!(
+            hex::encode_upper(currency_code("EURQ").unwrap()),
+            "4555525100000000000000000000000000000000"
+        );
+        assert_eq!(
+            currency_code("4555525100000000000000000000000000000000").unwrap(),
+            currency_code("EURQ").unwrap()
+        );
+        assert!(currency_code("XAH").is_err());
+        assert!(currency_code("EU").is_err());
+        assert!(currency_code("EUR Q").is_err());
     }
 
     #[test]

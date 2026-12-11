@@ -23,6 +23,12 @@ transactions, outgoing ones, or both.
 | Required field | the payment carries a destination tag, a source tag, an invoice ID or a named parameter; optionally only from an XAH amount upwards |
 | No partial payments | the payment does not set the partial-payment flag |
 
+An issued asset is a currency and its issuer. Write the currency as three
+characters (`USD`), as a longer name (`EURQ`) or as its 40-digit hex code.
+A longer name is stored on the ledger as its text followed by zeros, so
+`EURQ` is `4555525100000000000000000000000000000000`; the page shows that
+code next to the name, and shows a hex code with the text it spells.
+
 Rules are checked from top to bottom. The first rule that fails rolls the
 transaction back. The rule's number is the hook's return code and starts its
 message, for example `R5: amount is above the maximum` with code 5, so the
