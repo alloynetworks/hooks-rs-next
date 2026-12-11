@@ -118,7 +118,7 @@ hooks serve
 
 Opens a builder at `http://127.0.0.1:4300`, modelled on the Xahau Hooks
 Builder: a Develop view (editor, templates, compile log), a Deploy view
-(accounts, SetHook) and a Test view (send a transaction, debug stream).
+(accounts, SetHook, and a Remove hook button beside each installed hook) and a Test view (send a transaction, debug stream).
 Rust cannot be compiled in the browser, so the page talks to this local
 server, which runs cargo. It listens on 127.0.0.1 only and keeps its project
 and account keys in `.hooks-builder/` in the folder it was started from.
@@ -148,15 +148,15 @@ real transactions:
 - **Checker.** Each kind of hook `hooks build` warns about (a loop whose
   guard is not at its start, an extra function from `==` on arrays, an extra
   function from zeroing a large array) was also refused by the node with
-  `temMALFORMED`. The node additionally refuses deeply nested code, which the
-  checker now reports (see the book, "Nesting depth").
+  `temMALFORMED`. The node additionally refuses deeply nested code and
+  hooks over its execution budget; the checker reports both (see the book,
+  "Nesting depth" and "Execution budget").
 - **Ported hooks.** All six Hooks Builder ports ran their scenarios with the
   expected outcomes: Firewall with Blacklist (block, unblock, non-admin
   refused), Carbon (1% delivered to the beneficiary), Notary (proposal,
   endorsements, emitted at quorum, payment delivered) and Peggy (oracle
   price read, PUSD issued for XAH, XAH returned for PUSD, a second vault by
-  source tag). All 110 XahauHooks101 ports build with no checker warnings;
-  62 had been installed with SetHook when this was written, and all 62 were
+  source tag). All 110 XahauHooks101 ports were installed with SetHook and
   accepted. Twelve of them, at least one from each of the eleven
   folders, were also triggered and did what their headers say: accept and
   reject by amount, state counter, install and invoke parameters, the

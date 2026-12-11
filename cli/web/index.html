@@ -75,6 +75,8 @@
   .acct .acts { margin-left: auto; display: flex; gap: 6px; }
   .acct .acts button { padding: 2px 8px; font-size: 11px; }
   .acct .hooks { flex-basis: 100%; color: var(--dim); font: 11px var(--mono); }
+  .acct .hook { display: flex; align-items: center; gap: 10px; padding: 2px 0; }
+  .acct .hook button { padding: 1px 8px; font-size: 11px; }
   .empty { color: var(--dim); text-align: center; padding: 30px 10px; }
   .note { color: var(--dim); margin: 0 0 12px; }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 18px; width: min(420px, 90vw); }
@@ -379,14 +381,22 @@ function renderAccounts() {
       const bal = document.createElement("span"); bal.className = "bal";
       bal.textContent = d.error ? "not funded" : d.balance != null ? xah(d.balance) : "";
       const acts = document.createElement("span"); acts.className = "acts";
-      for (const [label, fn] of [["Fund", fund], ["Refresh", refresh], ["Remove", remove]]) {
+      for (const [label, fn] of [["Fund", fund], ["Refresh", refresh], ["Remove account", remove]]) {
         const b = document.createElement("button"); b.className = "btn"; b.textContent = label;
         b.onclick = () => fn(a); acts.appendChild(b);
       }
       row.append(name, addr, bal, acts);
       if (d.hooks) {
         const h = document.createElement("div"); h.className = "hooks";
-        h.textContent = d.hooks.length ? "hooks: " + d.hooks.map((x) => x.slice(0, 16) + "…").join(", ") : "no hooks installed";
+        if (!d.hooks.length) h.textContent = "no hooks installed";
+        for (const k of d.hooks) {
+            const line = document.createElement("div"); line.className = "hook";
+            const label = document.createElement("span");
+            label.textContent = `hook ${k.position}: ${k.hash.slice(0, 16)}…`; label.title = k.hash;
+            const b = document.createElement("button"); b.className = "btn"; b.textContent = "Remove hook";
+            b.onclick = () => removeHook(a, k);
+            line.append(label, b); h.appendChild(line);
+        }
         row.appendChild(h);
       }
       list.appendChild(row);
@@ -406,6 +416,18 @@ async function fund(a) {
     const r = await api("accounts/fund", { faucet: faucet(), address: a.address });
     log(out, r.response.trim() || "faucet accepted the request", "ok");
     setTimeout(() => refresh(a), 5000);
+  } catch (e) { log(out, e.message, "err"); }
+}
+async function removeHook(a, k) {
+  const note = `Sends a SetHook transaction from ${a.name} that deletes the hook at position ${k.position} (${k.hash.slice(0, 16)}…). Its state stays on the ledger.`;
+  if (!await ask(`Remove hook ${k.position} from ${a.name}?`, { note, ok: "Remove hook" })) return;
+  const out = activeLog();
+  log(out, `[${stamp()}] removing hook ${k.position} from ${a.name}`, "dim");
+  try {
+    const r = await api("hooks/remove", { rpc: rpc(), address: a.address, position: k.position });
+    const code = r.result.engine_result || "?";
+    log(out, `${code}: ${r.result.engine_result_message || ""} (fee ${r.fee} drops)`, code === "tesSUCCESS" ? "ok" : "err");
+    setTimeout(() => refresh(a), 9000);
   } catch (e) { log(out, e.message, "err"); }
 }
 async function remove(a) {

@@ -175,13 +175,15 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 json!({ "account": address, "type": "hook" }),
             )
             .unwrap_or(Value::Null);
-            let hooks: Vec<&Value> = objects["account_objects"]
+            // Each entry of the Hooks array is one position in the chain;
+            // an empty position has no HookHash.
+            let hooks: Vec<Value> = objects["account_objects"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .flat_map(|o| o["Hooks"].as_array().into_iter().flatten())
-                .map(|h| &h["Hook"]["HookHash"])
-                .filter(|h| h.is_string())
+                .flat_map(|o| o["Hooks"].as_array().into_iter().flatten().enumerate())
+                .filter(|(_, h)| h["Hook"]["HookHash"].is_string())
+                .map(|(position, h)| json!({ "position": position, "hash": h["Hook"]["HookHash"] }))
                 .collect();
             Ok(json!({ "balance": info["account_data"]["Balance"], "hooks": hooks }))
         }
@@ -213,6 +215,21 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 delete: false,
             };
             let (fee, result) = set_hook(text(body, "rpc")?, &account, wasm, &options)?;
+            Ok(json!({ "fee": fee, "result": summary(&result) }))
+        }
+        "/api/hooks/remove" => {
+            let account = find_account(state, text(body, "address")?)?;
+            let position = body["position"].as_u64().context("missing `position`")? as usize;
+            let options = HookOptions {
+                hook_on: [0; 32],
+                namespace: [0; 32],
+                fee: None,
+                position,
+                params: Vec::new(),
+                grants: Vec::new(),
+                delete: true,
+            };
+            let (fee, result) = set_hook(text(body, "rpc")?, &account, &[], &options)?;
             Ok(json!({ "fee": fee, "result": summary(&result) }))
         }
         "/api/transaction" => {

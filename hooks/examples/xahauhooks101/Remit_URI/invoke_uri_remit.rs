@@ -59,14 +59,23 @@ macro_rules! prepare_remit_txn {
         // which is only a valid length prefix up to 192 bytes; a longer URI
         // gives a malformed transaction and the emit fails.
         $txn[URI_OUT] = uri_len as u8;
+        // Port note: the bounds are checked once, before the loop, and the
+        // loop body is a bare byte copy. With a bounds check on every byte
+        // the hook's worst-case execution count (every instruction times its
+        // loop's guard limit) came to 89144, and the ledger refuses a hook
+        // above 65535.
+        let copy_len = uri_len
+            .min($uri.len())
+            .min($txn.len().saturating_sub(URI_OUT + 1));
+        let dst = $txn[URI_OUT + 1..].as_mut_ptr();
+        let src = $uri.as_ptr();
         let mut i = 0usize;
         while {
             guard!($guard);
-            i < uri_len
+            i < copy_len
         } {
-            if let (Some(dst), Some(src)) = ($txn.get_mut(URI_OUT + 1 + i), $uri.get(i)) {
-                *dst = *src;
-            }
+            // In bounds: copy_len is clamped to both buffers above.
+            unsafe { *dst.add(i) = *src.add(i) };
             i += 1;
         }
         if let Some(end) = $txn.get_mut(URI_OUT + 1 + uri_len) {
@@ -246,12 +255,16 @@ pub extern "C" fn hook(_: u32) -> i64 {
         let full_uri = buffer!(300);
 
         // Copy prefix
+        let copy_len = prefix_len.min(prefix_buffer.len()).min(full_uri.len());
+        let dst = full_uri.as_mut_ptr();
+        let src = prefix_buffer.as_ptr();
         let mut i = 0usize;
         while {
             guard!(256);
-            i < prefix_len
+            i < copy_len
         } {
-            full_uri[i] = prefix_buffer[i];
+            // In bounds: copy_len is clamped to both buffers above.
+            unsafe { *dst.add(i) = *src.add(i) };
             i += 1;
         }
 

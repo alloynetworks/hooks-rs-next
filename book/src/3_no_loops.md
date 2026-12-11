@@ -75,3 +75,27 @@ if ok { accept(msg, code) } else { rollback(msg, code) }
 ```
 
 The Peggy example is written this way: it went from 38 levels to 23.
+
+## Execution budget
+
+The ledger adds up a worst-case execution count for a hook: every
+instruction counts once, and an instruction inside a loop counts as many
+times as that loop's guard allows. A hook above 65535 is refused
+(`temMALFORMED`; the debug stream shows the count). `hooks build` prints its
+own estimate and warns above the limit. On the testnet a hook the node
+counted at 89144 was refused; the estimate for it was 91692.
+
+So a loop guarded at 512 can afford only a few dozen instructions in its
+body. Bounds checks add up quickly there: clamp the length once before the
+loop and keep the body to the bare work.
+
+```rust
+let n = len.min(src.len()).min(dst.len());
+let (d, s) = (dst.as_mut_ptr(), src.as_ptr());
+let mut i = 0;
+while { guard!(512); i < n } {
+    // In bounds: n is clamped to both buffers above.
+    unsafe { *d.add(i) = *s.add(i) };
+    i += 1;
+}
+```

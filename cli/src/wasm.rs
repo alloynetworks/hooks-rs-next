@@ -100,6 +100,11 @@ pub const API: &[&str] = &[
 /// the two was not measured.
 const MAX_TESTED_DEPTH: usize = 32;
 
+/// The ledger's limit on a hook's worst-case execution count. On the testnet
+/// a hook the node counted at 89144 was refused; this checker's estimate for
+/// it was 91692.
+const MAX_WORST_CASE: u64 = 65535;
+
 #[derive(Default)]
 pub struct Report {
     pub imports: Vec<String>,
@@ -116,6 +121,8 @@ pub struct Report {
     pub functions: usize,
     /// Deepest nesting of blocks, loops and ifs in any function.
     pub max_depth: usize,
+    /// Estimate of the ledger's worst-case execution count.
+    pub worst_case: u64,
 }
 
 impl Report {
@@ -155,6 +162,12 @@ impl Report {
             w.push(format!(
                 "blocks are nested {} deep: the testnet accepted hooks nested up to {MAX_TESTED_DEPTH} deep and rejected one nested 35 deep (see the book, \"Nesting depth\")",
                 self.max_depth
+            ));
+        }
+        if self.worst_case > MAX_WORST_CASE {
+            w.push(format!(
+                "worst-case execution count is about {}: the ledger refuses a hook above {MAX_WORST_CASE}. Every instruction counts once, times the guard limit of the loop it is in, so lower a guard or shorten that loop's body",
+                self.worst_case
             ));
         }
         if self.bulk_memory_ops > 0 {
@@ -239,14 +252,43 @@ pub fn clean(input: &[u8]) -> Result<(Vec<u8>, Report)> {
 }
 
 fn inspect(ops: &[Operator], func_imports: u32, guard_index: Option<u32>, r: &mut Report) {
+    // Nesting depth, and an estimate of the ledger's "worst-case execution
+    // count": every instruction counts once, times the iteration limits of
+    // the guarded loops around it.
     let mut depth = 0usize;
-    for op in ops {
+    let mut mults: Vec<u64> = vec![1];
+    for (i, op) in ops.iter().enumerate() {
+        let current = *mults.last().unwrap_or(&1);
+        r.worst_case = r.worst_case.saturating_add(current);
         match op {
-            Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } => {
+            Operator::Block { .. } | Operator::If { .. } => {
                 depth += 1;
                 r.max_depth = r.max_depth.max(depth);
+                mults.push(current);
             }
-            Operator::End => depth = depth.saturating_sub(1),
+            Operator::Loop { .. } => {
+                depth += 1;
+                r.max_depth = r.max_depth.max(depth);
+                // guard!(n) compiles to `i32.const id; i32.const n; call _g`.
+                let mut limit = 1u64;
+                for (k, next) in ops[i + 1..].iter().take(8).enumerate() {
+                    if let Operator::Call { function_index } = next {
+                        if Some(*function_index) == guard_index && k >= 1 {
+                            if let Operator::I32Const { value } = &ops[i + k] {
+                                limit = (*value).max(1) as u64;
+                            }
+                        }
+                        break;
+                    }
+                }
+                mults.push(limit);
+            }
+            Operator::End => {
+                depth = depth.saturating_sub(1);
+                if mults.len() > 1 {
+                    mults.pop();
+                }
+            }
             _ => {}
         }
     }

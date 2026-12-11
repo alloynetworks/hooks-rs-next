@@ -420,8 +420,8 @@ fn build(example: Option<&str>) -> Result<PathBuf> {
         println!("removed  exports: {}", report.dropped_exports.join(" "));
     }
     println!(
-        "code     {} functions, {} loops, nesting depth {}",
-        report.functions, report.loops, report.max_depth
+        "code     {} functions, {} loops, nesting depth {}, worst-case count {}",
+        report.functions, report.loops, report.max_depth, report.worst_case
     );
     for warning in report.warnings() {
         println!("warning  {warning}");
