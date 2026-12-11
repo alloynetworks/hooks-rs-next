@@ -53,6 +53,33 @@ reason is on the ledger in the transaction's metadata.
 The simulator and the hook generator are one Rust module
 (`cli/src/compliance.rs`), so a rule has a single definition.
 
+## Fees
+
+A hook makes the transactions it runs on more expensive, and the sender of
+the transaction pays. The ledger charges:
+
+- the base fee, 10 drops;
+- for each hook that fires, the worst-case instruction count recorded when
+  the hook was installed, in drops, however much of the hook actually runs;
+- one drop per byte of hook parameter names and values.
+
+So the page builds the hook to read its worst-case count and shows, for each
+test transaction, for "One transaction" and for a replayed one, what the fee
+would be with the policy installed. A rejected transaction pays the same fee
+as an accepted one. A type the hook does not fire on pays nothing extra.
+"Confirm on testnet" shows the fee each transaction actually paid next to
+the estimate.
+
+For a 13-rule policy using every block (worst case 1,126) a plain payment
+costs 1,136 drops, one with a one-byte `REF` parameter 1,140, and a list
+update 1,170, against 10 without the hook.
+
+The estimate leaves out what the page cannot know: hooks on the other
+party, which add their own counts; memos and extra signatures; and a ledger
+under load, where every fee rises.
+
+Installing costs about 500 drops per byte of the hook, once.
+
 ## Installing
 
 **Install** builds the hook, installs it at position 0 of the account and

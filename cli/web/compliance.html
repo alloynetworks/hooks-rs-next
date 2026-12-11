@@ -121,7 +121,8 @@
   th { font: 600 10px var(--mono); color: var(--dim); text-transform: uppercase; letter-spacing: .06em; position: sticky; top: 0; background: var(--surface); }
   td.cell { text-align: center; padding: 4px 1px; }
   #run-table { overflow-x: auto; }
-  #run-table th:nth-child(n+4) { padding: 4px 2px; }
+  #run-table th:nth-child(n+5) { padding: 4px 2px; }
+  td.fee { text-align: right; font: 11px var(--mono); white-space: nowrap; } .differs-text { color: var(--err); }
   #run-table td:first-child { min-width: 150px; } #run-table td:nth-child(3) { min-width: 104px; }
   tbody tr { cursor: pointer; } tbody tr:hover { background: var(--raised); }
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); opacity: .35; }
@@ -515,9 +516,12 @@ async function build() {
   const r = await api("compile", { source: generated.source });
   if (!r.ok) throw new Error("The generated hook did not compile: " + r.summary);
   if (r.warnings.length) throw new Error("The hook breaks a ledger limit: " + r.warnings.join("; ") + ". Remove some rules.");
+  r.fees = await api("compliance/fees", { policy: wire(), worst_case: r.worst_case, txs: [] });
   built = r;
   const m = $("metrics"); m.hidden = false;
-  m.textContent = `Built: ${r.size.toLocaleString()} bytes (about ${(r.size * 500 / 1e6).toFixed(2)} XAH to install on the testnet), nesting ${r.depth} of ${r.limits.depth}, worst case ${r.worst_case.toLocaleString()} instructions per transaction (limit ${r.limits.worst_case.toLocaleString()}).`;
+  m.textContent = `Built: ${r.size.toLocaleString()} bytes (about ${(r.size * 500 / 1e6).toFixed(2)} XAH to install on the testnet), nesting ${r.depth} of ${r.limits.depth}, worst case ${r.worst_case.toLocaleString()} instructions per transaction (limit ${r.limits.worst_case.toLocaleString()}). `
+    + `Fees with the hook installed: a payment to or from the account costs its sender about ${drops(r.fees.payment)} (${xahOf(r.fees.payment)}) instead of ${r.fees.base}`
+    + (r.fees.list_update ? `; a list change costs about ${drops(r.fees.list_update)}.` : ".");
   status("Hook built.", "ok");
   return r;
 }
@@ -540,6 +544,24 @@ async function loadAccounts() {
 }
 const held = (address) => accounts.some((a) => a.address === address);
 
+/* ---------- fees ---------- */
+const drops = (n) => `${Number(n).toLocaleString()} drops`;
+const xahOf = (n) => `${(n / 1e6).toFixed(6).replace(/0+$/, "").replace(/\.$/, "")} XAH`;
+// The ledger charges a hook's worst-case instruction count, which is only
+// known once the hook is compiled, so an estimate builds the hook first.
+async function estimate(txs) {
+  const hook = await build();
+  return await api("compliance/fees", { policy: wire(), worst_case: hook.worst_case, txs });
+}
+const feeParts = (f) => f.fires
+  ? `${drops(f.total)} (${xahOf(f.total)}): ${f.base} base + ${f.hook.toLocaleString()} for the hook${f.params ? ` + ${f.params} for hook parameters` : ""}`
+  : `${drops(f.total)}: the hook does not fire on this type, so the policy adds nothing`;
+async function addFees(run, actual) {
+  try { run.fees = (await estimate(run.cases.map((c) => c.tx))).fees; }
+  catch (e) { run.feeNote = "Fees were not estimated: " + e.message; }
+  renderRun(run, actual);
+}
+
 /* ---------- showing an outcome ---------- */
 function outcomeBox(outcome, heading) {
   const box = el("div", { className: "result" });
@@ -555,7 +577,7 @@ function outcomeBox(outcome, heading) {
 function renderRun(run, actual = {}) {
   const box = $("run-table"); box.textContent = "";
   const tags = policy.rules.map((r) => r.tag);
-  const head = el("tr", {}, el("th", { textContent: "Test transaction" }), el("th", { textContent: "Predicted" }), el("th", { textContent: "On testnet" }), ...tags.map((t) => el("th", { textContent: "R" + t, style: "text-align:center" })));
+  const head = el("tr", {}, el("th", { textContent: "Test transaction" }), el("th", { textContent: "Predicted" }), el("th", { textContent: "On testnet" }), el("th", { textContent: "Fee, drops", style: "text-align:right" }), ...tags.map((t) => el("th", { textContent: "R" + t, style: "text-align:center" })));
   const tbody = el("tbody");
   run.cases.forEach((c, i) => {
     const e = c.expected;
@@ -573,14 +595,23 @@ function renderRun(run, actual = {}) {
       if (a.hash) ledger.append(explorer(a.hash));
       if (!a.match) ledger.append(el("div", { className: "dim", textContent: a.text }));
     }
+    const f = run.fees && run.fees[i];
+    const fee = el("td", { className: "fee" });
+    if (a && a.fee != null) {
+      fee.textContent = a.fee.toLocaleString();
+      fee.title = `Paid on the testnet: ${drops(a.fee)}.` + (f ? ` Estimated: ${feeParts(f)}.` : "");
+      if (f && f.total !== a.fee) fee.append(el("div", { className: "differs-text", textContent: `est. ${f.total.toLocaleString()}` }));
+    } else if (f) { fee.textContent = f.total.toLocaleString(); fee.title = `Estimated: ${feeParts(f)}.`; }
+    else fee.textContent = run.feeNote ? "–" : "…";
     const amount = c.tx.amount ? `${c.tx.amount} ${currencyLabel(c.tx.currency)}` : c.tx.type;
     const row = el("tr", { title: e.message }, el("td", {}, c.label, el("div", { className: "dim", textContent: amount })),
-      el("td", {}, el("span", { className: "chip " + e.verdict, textContent: e.verdict === "accept" ? "accept" : "reject" })), ledger, ...cells);
+      el("td", {}, el("span", { className: "chip " + e.verdict, textContent: e.verdict === "accept" ? "accept" : "reject" })), ledger, fee, ...cells);
     row.onclick = (ev) => { if (ev.target.closest("a")) return; paint(e); status(`${c.label}: ${e.message}`); };
     tbody.append(row);
   });
   box.append(el("table", {}, el("thead", {}, head), tbody));
-  $("run-notes").textContent = run.notes.join(" ");
+  const feeNote = run.feeNote || (run.fees ? "Fee: what the sender of each transaction pays once this hook is installed, whether the transaction is accepted or rejected." : "");
+  $("run-notes").textContent = [...run.notes, feeNote].filter(Boolean).join(" ");
 }
 async function runCases(ledgerOnly) {
   if (!policy.rules.length) throw new Error("Add a rule first.");
@@ -594,6 +625,11 @@ $("run-local").onclick = (e) => working(e.target, async () => {
   const rejected = run.cases.filter((c) => c.expected.verdict !== "accept").length;
   $("run-summary").textContent = `${run.cases.length} transactions: ${run.cases.length - rejected} accepted, ${rejected} rejected.`;
   $("run-log").hidden = true;
+  const summary = $("run-summary").textContent;
+  $("run-summary").textContent = summary + " Estimating fees…";
+  await addFees(run);
+  const totals = (run.fees || []).map((f) => f.total);
+  $("run-summary").textContent = summary + (totals.length ? ` Fees ${Math.min(...totals).toLocaleString()} to ${Math.max(...totals).toLocaleString()} drops each.` : "");
   status("Simulation done. Click a row to see it on the rules.", "ok");
 });
 
@@ -610,7 +646,9 @@ async function send(body, log) {
   const code = r.result.engine_result || "";
   if (!r.result.hash || !/^(tes|tec|ter)/.test(code)) throw new Error(`The ledger refused the transaction: ${code} ${r.result.engine_result_message || ""}`);
   if (log) log(`  sent ${short(r.result.hash)} (${code})`);
-  return await validated(r.result.hash);
+  const t = await validated(r.result.hash);
+  t.fee = r.fee;
+  return t;
 }
 const txBody = (tx) => {
   const body = { address: tx.account, type: tx.type === "PAYMENT" ? "Payment" : "Invoke", destination: tx.destination || "", params: tx.params };
@@ -636,6 +674,7 @@ $("run-ledger").onclick = (e) => working(e.target, async () => {
   const log = (line) => { logBox.textContent += line + "\n"; logBox.scrollTop = logBox.scrollHeight; };
   const { run, me, other } = await runCases(true);
   const hook = await build();
+  await addFees(run);
   const hookOn = generated.hook_on;
   log(`Installing the hook on ${short(me)} in a fresh namespace…`);
   const dep = await api("deploy", { rpc: rpc(), address: me, wasm: hook.wasm, hook_on: hookOn, namespace: "cmp-test-" + Date.now(), position: 0 });
@@ -644,7 +683,7 @@ $("run-ledger").onclick = (e) => working(e.target, async () => {
   log("Installed.");
   const otherHex = await accountHex(other);
   const member = {}, actual = {};
-  let matches = 0;
+  let matches = 0, feesRight = 0;
   try {
     for (let i = 0; i < run.cases.length; i++) {
       const c = run.cases[i], want = c.expected;
@@ -662,7 +701,10 @@ $("run-ledger").onclick = (e) => working(e.target, async () => {
       const h = hookResult(t, me);
       const match = !!h && h.verdict === want.verdict && h.code === want.code && h.message === want.message;
       if (match) matches++;
-      actual[i] = { match, hash: t.hash, text: h ? `${h.verdict}: ${h.message} (code ${h.code})` : `no hook result (${t.result})` };
+      const est = run.fees && run.fees[i];
+      if (est && est.total === t.fee) feesRight++;
+      actual[i] = { match, hash: t.hash, fee: t.fee, text: h ? `${h.verdict}: ${h.message} (code ${h.code})` : `no hook result (${t.result})` };
+      log(`  fee ${drops(t.fee)}${est ? (est.total === t.fee ? ", as estimated" : `, estimated ${est.total.toLocaleString()}`) : ""}`);
       log(`  hook: ${h ? `${h.verdict} "${h.message}" code ${h.code}` : "no result, the ledger said " + t.result}  ${match ? "MATCHES" : "DIFFERS from the prediction"}`);
       renderRun(run, actual);
     }
@@ -671,7 +713,7 @@ $("run-ledger").onclick = (e) => working(e.target, async () => {
     try { const r = await api("hooks/remove", { rpc: rpc(), address: me, position: 0 }); await validated(r.result.hash); log("Removed."); }
     catch (err) { log("Could not remove it: " + err.message); }
   }
-  $("run-summary").textContent = `${matches} of ${run.cases.length} match the simulation.`;
+  $("run-summary").textContent = `${matches} of ${run.cases.length} match the simulation.` + (run.fees ? ` Fees: ${feesRight} of ${run.cases.length} as estimated.` : "");
   status(`Testnet run done: ${matches} of ${run.cases.length} match the simulation.`, matches === run.cases.length ? "ok" : "err");
 });
 
@@ -687,7 +729,11 @@ function oneTx(me) {
 $("one-btn").onclick = (e) => working(e.target, async () => {
   const me = $("me").value;
   const r = await api("compliance/simulate", { policy: wire(), hook_account: me, tx: oneTx(me) });
-  $("one-result").textContent = ""; $("one-result").append(outcomeBox(r.outcome));
+  const feeLine = el("div", { className: "result dim", textContent: "Estimating the fee…" });
+  $("one-result").textContent = ""; $("one-result").append(outcomeBox(r.outcome), feeLine);
+  paint(r.outcome);
+  try { feeLine.textContent = `Estimated fee: ${feeParts((await estimate([r.tx])).fees[0])}. The sender pays it, whether the transaction is accepted or rejected.`; }
+  catch (err) { feeLine.textContent = "The fee was not estimated: " + err.message; }
   paint(r.outcome); status(r.outcome.message, r.outcome.verdict === "accept" ? "ok" : "err");
 });
 
@@ -705,6 +751,13 @@ $("replay-btn").onclick = (e) => working(e.target, async () => {
     el("div", { className: "mono dim", textContent: `${tx.account} → ${tx.destination || "(no destination)"}` }),
     el("div", { className: "dim", textContent: `On the ledger it ended ${found.result}${found.validated ? "" : " (not yet validated)"}.${extra}` })),
     outcomeBox(r.outcome, r.outcome.verdict === "accept" ? "This policy would have accepted it" : "This policy would have rejected it"));
+  const feeLine = el("div", { className: "result dim", textContent: "Estimating the fee…" });
+  box.append(feeLine); paint(r.outcome);
+  try {
+    const f = (await estimate([tx])).fees[0];
+    const paid = found.fee != null ? `It paid ${drops(found.fee)} in fees. ` : "";
+    feeLine.textContent = paid + (f.fires ? `This policy's hook would have added ${drops(f.hook)} (${xahOf(f.hook)}) to the fee the ledger requires.` : "This policy's hook does not fire on this type, so it would have added nothing.");
+  } catch (err) { feeLine.textContent = "The fee was not estimated: " + err.message; }
   paint(r.outcome); status(`Replayed: ${r.outcome.message}`, r.outcome.verdict === "accept" ? "ok" : "err");
 });
 

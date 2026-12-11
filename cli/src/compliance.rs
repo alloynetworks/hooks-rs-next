@@ -455,6 +455,13 @@ impl Policy {
         }
     }
 
+    /// Whether the policy's hook runs on a transaction of this type.
+    fn fires_on(&self, tt: u32) -> bool {
+        self.hook_on()
+            .iter()
+            .any(|name| type_code(name).ok() == Some(tt))
+    }
+
     /// The lists as the policy wants them: tag to addresses.
     pub fn lists(&self) -> SimState {
         let mut state = SimState::default();
@@ -1666,6 +1673,7 @@ pub fn replay(rpc_url: &str, hash: &str) -> Result<Value> {
         "result": tx["meta"]["TransactionResult"],
         "type": tx["TransactionType"],
         "delivered": tx["meta"]["delivered_amount"],
+        "fee": tx["Fee"].as_str().and_then(|f| f.parse::<u64>().ok()),
         "date": tx["date"],
     }))
 }
@@ -1710,9 +1718,82 @@ pub fn ledger_state(rpc_url: &str, account: &str, namespace: &[u8; 32]) -> Resul
     Ok(state.to_json())
 }
 
+/// The ledger's fee for a transaction with nothing extra on it, in drops.
+const BASE_FEE: u64 = 10;
+
+/// Bytes of hook parameters in a list update: the names `COP`, `CLIST` and
+/// `CACC` with values of 1, 1 and 20 bytes.
+const LIST_UPDATE_PARAM_BYTES: u64 = 3 + 1 + 5 + 1 + 4 + 20;
+
+/// What a transaction pays in fees once the policy's hook is on its sender
+/// or its destination.
+///
+/// The ledger charges the base fee, one drop per byte of hook parameter
+/// names and values, and for every hook that fires the worst-case
+/// instruction count recorded when that hook was installed, however much of
+/// the hook actually runs. `worst_case` is that count for the policy's
+/// compiled hook. Hooks on the other party, memos and extra signatures add
+/// to this, and so does a ledger under load.
+pub fn fee(policy: &Policy, tx: &Tx, worst_case: u64) -> Value {
+    let fires = policy.fires_on(tx.tt);
+    let hook = if fires { worst_case } else { 0 };
+    let params: u64 = tx
+        .params
+        .iter()
+        .map(|(k, v)| (k.len() + v.len()) as u64)
+        .sum();
+    json!({
+        "base": BASE_FEE,
+        "hook": hook,
+        "params": params,
+        "total": BASE_FEE + hook + params,
+        "fires": fires,
+    })
+}
+
+/// Fees for a batch of transactions, with two reference figures: a payment
+/// with nothing extra on it, and one list update.
+pub fn fees(policy: &Policy, worst_case: u64, txs: &[Tx]) -> Value {
+    json!({
+        "fees": txs.iter().map(|tx| fee(policy, tx, worst_case)).collect::<Vec<_>>(),
+        "base": BASE_FEE,
+        "payment": BASE_FEE + worst_case,
+        "list_update": policy
+            .has_lists()
+            .then_some(BASE_FEE + worst_case + LIST_UPDATE_PARAM_BYTES),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Figures from a testnet run of a 13-rule policy whose hook has a worst
+    // case of 1,126: a plain payment paid 1,136 drops, one with a one-byte
+    // `REF` parameter 1,140, and a list update 1,170.
+    #[test]
+    fn fees_match_the_ledger() {
+        let lists =
+            policy(json!([{ "tag": 1, "kind": "deny_list", "direction": "both", "entries": [] }]));
+        assert_eq!(fee(&lists, &pay(OTHER, ME, "1"), 1126)["total"], 1136);
+        let with_param = Tx::parse(&json!({
+            "type": "Payment", "account": OTHER, "destination": ME, "amount": "1",
+            "params": [{ "name": "REF", "value": "0x01" }],
+        }))
+        .unwrap();
+        assert_eq!(fee(&lists, &with_param, 1126)["total"], 1140);
+        let all = fees(&lists, 1126, &[]);
+        assert_eq!(all["payment"], 1136);
+        assert_eq!(all["list_update"], 1170);
+
+        // No lists and no type limit: the hook fires on payments only.
+        let plain = policy(json!([{ "tag": 1, "kind": "no_partial", "direction": "in" }]));
+        let invoke =
+            Tx::parse(&json!({ "type": "Invoke", "account": OTHER, "destination": ME })).unwrap();
+        assert_eq!(fee(&plain, &invoke, 1126)["total"], 10);
+        assert_eq!(fee(&plain, &invoke, 1126)["fires"], false);
+        assert!(fees(&plain, 1126, &[])["list_update"].is_null());
+    }
 
     const ME: &str = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
     const OTHER: &str = "rrrrrrrrrrrrrrrrrrrrBZbvji";

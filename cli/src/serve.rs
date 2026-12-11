@@ -651,6 +651,19 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 body["ledger_only"] == true,
             ))
         }
+        "/api/compliance/fees" => {
+            let policy = compliance::Policy::parse(&body["policy"])?;
+            let worst_case = body["worst_case"]
+                .as_u64()
+                .context("`worst_case` is required: build the hook first")?;
+            let txs = body["txs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(compliance::Tx::parse)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(compliance::fees(&policy, worst_case, &txs))
+        }
         "/api/compliance/replay" => compliance::replay(text(body, "rpc")?, text(body, "hash")?),
         "/api/compliance/state" => compliance::ledger_state(
             text(body, "rpc")?,
