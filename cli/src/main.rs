@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::{env, fs};
 
 pub(crate) const TARGET: &str = "wasm32-unknown-unknown";
@@ -151,6 +152,9 @@ enum Cmd {
         /// Use a local checkout of the hooks-rs-next crate instead of a published version
         #[arg(long)]
         hooks_path: Option<PathBuf>,
+        /// Allow a node or faucet on this machine or a private network
+        #[arg(long)]
+        local_node: bool,
     },
 }
 
@@ -283,7 +287,11 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
             };
             send(account_file, kind, &params, &rpc)
         }
-        Cmd::Serve { port, hooks_path } => serve::serve(port, hooks_path),
+        Cmd::Serve {
+            port,
+            hooks_path,
+            local_node,
+        } => serve::serve(port, hooks_path, local_node),
     }
 }
 
@@ -454,7 +462,7 @@ fn account(file: &Path, faucet: &str, no_fund: bool) -> Result<()> {
         "secret": acct.secret_hex(),
         "key_type": "ed25519",
     });
-    fs::write(file, serde_json::to_string_pretty(&contents)? + "\n")?;
+    write_private(file, &(serde_json::to_string_pretty(&contents)? + "\n"))?;
     println!("address  {}", acct.address());
     println!(
         "saved    {} (contains the secret key; keep it out of git)",
@@ -463,7 +471,10 @@ fn account(file: &Path, faucet: &str, no_fund: bool) -> Result<()> {
     if no_fund {
         return Ok(());
     }
-    match ureq::post(faucet).send_json(json!({ "destination": acct.address() })) {
+    match agent()
+        .post(faucet)
+        .send_json(json!({ "destination": acct.address() }))
+    {
         Ok(resp) => {
             let v: Value = resp.into_json().unwrap_or(Value::Null);
             let code = v["trace"]["code"].as_str().unwrap_or("request accepted");
@@ -477,13 +488,49 @@ fn account(file: &Path, faucet: &str, no_fund: bool) -> Result<()> {
     Ok(())
 }
 
+/// Writes a file that holds a secret key, readable by its owner only.
+pub(crate) fn write_private(path: &Path, contents: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        // A file that already existed keeps its old mode unless it is set.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(contents.as_bytes())?;
+    }
+    #[cfg(not(unix))]
+    fs::write(path, contents)?;
+    Ok(())
+}
+
+static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+/// The HTTP client for node and faucet requests.
+pub(crate) fn agent() -> &'static ureq::Agent {
+    AGENT.get_or_init(ureq::agent)
+}
+
+/// Replaces the HTTP client; it has to be called before the first request.
+pub(crate) fn set_agent(agent: ureq::Agent) {
+    let _ = AGENT.set(agent);
+}
+
 pub(crate) fn rpc(url: &str, method: &str, params: Value) -> Result<Value> {
     // Public nodes sit behind a proxy that now and then answers 502. Reads
     // are retried; a submission is not, since it may have gone through.
     let tries = if method == "submit" { 1 } else { 3 };
     let mut attempt = 1;
     let response: Value = loop {
-        match ureq::post(url).send_json(json!({ "method": method, "params": [&params] })) {
+        match agent()
+            .post(url)
+            .send_json(json!({ "method": method, "params": [&params] }))
+        {
             Ok(r) => break r.into_json()?,
             Err(ureq::Error::Status(code, _)) if code >= 500 && attempt < tries => {
                 attempt += 1;

@@ -9,13 +9,14 @@
 //! Content-Security-Policy refuses anything the server did not send.
 
 use crate::{
-    chain, hex_or_text, namespace_bytes, quote_fee, rpc, set_hook, submit, wasm, xrpl, HookOptions,
-    TARGET,
+    agent, chain, hex_or_text, namespace_bytes, quote_fee, rpc, set_agent, set_hook, submit, wasm,
+    write_private, xrpl, HookOptions, TARGET,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -52,9 +53,93 @@ struct State {
     wasm: Option<Vec<u8>>,
 }
 
-pub fn serve(port: u16, hooks_path: Option<PathBuf>) -> Result<()> {
+/// Whether an address is on the public internet: not this machine, not a
+/// private or link-local network, not a reserved range.
+fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && o[1] & 0xC0 == 64) // carrier-grade NAT
+                || o[0] >= 240)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            // An IPv4 address written as IPv6 (mapped, or NAT64) counts as
+            // that IPv4 address.
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            if s[0] == 0x64 && s[1] == 0xff9b {
+                let [a, b] = s[6].to_be_bytes();
+                let [c, d] = s[7].to_be_bytes();
+                return is_public(IpAddr::V4([a, b, c, d].into()));
+            }
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || s[0] & 0xfe00 == 0xfc00 // unique local
+                || s[0] & 0xffc0 == 0xfe80) // link local
+        }
+    }
+}
+
+/// An HTTP client that connects to public addresses only and follows no
+/// redirects. The node and faucet addresses come from the page, so without
+/// this anything holding the page's token could make the server call
+/// services on this machine or the local network. The check is made on the
+/// addresses the connection uses, not on the name.
+fn public_only_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .resolver(|netloc: &str| -> std::io::Result<Vec<SocketAddr>> {
+            let addresses: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+            match addresses.iter().find(|a| !is_public(a.ip())) {
+                Some(a) => Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} is a local or private address; start `hooks serve --local-node` \
+                         to use a node on this machine or network",
+                        a.ip()
+                    ),
+                )),
+                None => Ok(addresses),
+            }
+        })
+        .build()
+}
+
+/// Makes a path readable by its owner only.
+fn owner_only(path: &Path, mode: u32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+    Ok(())
+}
+
+pub fn serve(port: u16, hooks_path: Option<PathBuf>, local_node: bool) -> Result<()> {
     let dir = std::env::current_dir()?.join(".hooks-builder");
     fs::create_dir_all(&dir)?;
+    // The folder holds secret keys. Files written by an earlier version were
+    // readable by everyone on the machine.
+    owner_only(&dir, 0o700)?;
+    if dir.join("accounts.json").exists() {
+        owner_only(&dir.join("accounts.json"), 0o600)?;
+    }
+    if !local_node {
+        set_agent(public_only_agent());
+    }
 
     let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hooks");
     let dependency = match hooks_path.or_else(|| local.exists().then_some(local)) {
@@ -81,6 +166,14 @@ pub fn serve(port: u16, hooks_path: Option<PathBuf>) -> Result<()> {
 
     println!("serving  http://{}", state.host);
     println!("data     {}", state.dir.display());
+    println!(
+        "nodes    {}",
+        if local_node {
+            "any address (--local-node)"
+        } else {
+            "public addresses only (--local-node allows local ones)"
+        }
+    );
     for mut request in server.incoming_requests() {
         let (status, content_type, body, policy) = route(&mut state, &mut request);
         let header = |name: &str, value: &str| {
@@ -185,6 +278,13 @@ fn text<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
+    for key in ["rpc", "faucet"] {
+        if let Some(address) = body[key].as_str() {
+            if !address.starts_with("https://") && !address.starts_with("http://") {
+                bail!("the {key} address must start with https:// or http://");
+            }
+        }
+    }
     match url {
         "/api/state" => Ok(json!({
             "templates": TEMPLATES.iter().map(|(group, name, source)| json!({
@@ -218,7 +318,8 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             Ok(json!({ "accounts": public_accounts(state)? }))
         }
         "/api/accounts/fund" => {
-            let response = ureq::post(text(body, "faucet")?)
+            let response = agent()
+                .post(text(body, "faucet")?)
                 .send_json(json!({ "destination": text(body, "address")? }))
                 .context("faucet request failed")?;
             Ok(json!({ "response": response.into_string().unwrap_or_default() }))
@@ -492,6 +593,10 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             };
             Ok(json!({ "entries": entries }))
         }
+        "/api/network" => {
+            let info = rpc(text(body, "rpc")?, "server_info", json!({}))?;
+            Ok(json!({ "network_id": info["info"]["network_id"] }))
+        }
         "/api/util/account-id" => Ok(json!({
             "hex": hex::encode_upper(xrpl::decode_address(text(body, "address")?.trim())?),
         })),
@@ -550,11 +655,10 @@ fn load_accounts(state: &State) -> Result<Vec<Value>> {
 }
 
 fn save_accounts(state: &State, accounts: &[Value]) -> Result<()> {
-    fs::write(
-        accounts_file(state),
-        serde_json::to_string_pretty(accounts)? + "\n",
-    )?;
-    Ok(())
+    write_private(
+        &accounts_file(state),
+        &(serde_json::to_string_pretty(accounts)? + "\n"),
+    )
 }
 
 /// Names and addresses only: secrets never leave the server.
@@ -683,4 +787,32 @@ fn compile(state: &mut State, source: &str) -> Result<Value> {
     });
     state.wasm = Some(cleaned);
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public;
+
+    #[test]
+    fn private_addresses_are_refused() {
+        for local in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::a00:1",
+        ] {
+            assert!(!is_public(local.parse().unwrap()), "{local}");
+        }
+        for public in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+            assert!(is_public(public.parse().unwrap()), "{public}");
+        }
+    }
 }

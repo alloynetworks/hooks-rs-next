@@ -116,5 +116,13 @@ Starts a local workbench at `http://127.0.0.1:4300`:
   state entries changed, emitted transactions), and the node's debug stream.
 
 The server listens on 127.0.0.1 only. Its compile project and the accounts'
-secret keys are kept in `.hooks-builder/` in the folder it was started from.
-`--port <n>` changes the port.
+secret keys are kept in `.hooks-builder/` in the folder it was started from;
+the keys are unencrypted, in a file only its owner can read.
+
+| Option | |
+|---|---|
+| `--port <n>` | Listen on another port |
+| `--local-node` | Allow a node or faucet on this machine or a private network. Without it the server contacts public addresses only. |
+
+The page shows which network the node is on. On mainnet it shows a warning
+and asks before every signed transaction.

@@ -139,6 +139,14 @@ Rust cannot be compiled in the browser, so the page talks to this local
 server, which runs cargo. It listens on 127.0.0.1 only and keeps its project
 and account keys in `.hooks-builder/` in the folder it was started from.
 
+Account keys are stored unencrypted, in files only their owner can read
+(mode 600; the CLI's `account.json` likewise). The server sends node and
+faucet requests to public addresses only and follows no redirects, so the
+page cannot be used to reach services on this machine or the local network;
+`hooks serve --local-node` lifts that for a node you run yourself. The page
+shows which network the node is on and, on mainnet, shows a warning and asks
+before every signed transaction.
+
 The page loads no code from the internet. The editor
 ([Monaco](https://github.com/microsoft/monaco-editor) 0.45.0, MIT, in
 `cli/web/vendor/monaco/`) is compiled into the `hooks` binary, and a

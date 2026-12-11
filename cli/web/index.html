@@ -62,6 +62,10 @@
   header .grow { flex: 1; }
   header .net { display: flex; align-items: center; gap: 8px; }
   #rpc { width: 230px; font: 12px var(--mono); }
+  #network { white-space: nowrap; }
+  #network.main { color: var(--copper-ink); background: var(--err); border-color: var(--err); font-weight: 700; }
+  #mainnet { margin: 0; padding: 7px 14px; background: var(--err); color: #fff; font-weight: 600; font-size: 12px; }
+  #mainnet[hidden] { display: none; }
 
   /* workbench */
   #bench { display: grid; min-height: 0; grid-template-columns: 236px minmax(0, 1fr) 400px; grid-template-rows: minmax(0, 1fr) 250px; }
@@ -221,7 +225,8 @@
     hooks<em>.rs</em><small>workbench for Xahau hooks in Rust</small>
   </div>
   <span class="grow"></span>
-  <div class="net"><label class="label" for="rpc">Node</label><input id="rpc" type="text" spellcheck="false"></div>
+  <div class="net"><label class="label" for="rpc">Node</label><input id="rpc" type="text" spellcheck="false"><span class="pill" id="network" title="The network this node belongs to">…</span></div>
+  <p id="mainnet" role="alert" style="flex-basis:100%" hidden>This node is Xahau mainnet. Transactions here spend real XAH, and this workbench keeps account keys unencrypted on this machine. It is meant for the testnet.</p>
 </header>
 
 <div id="bench">
@@ -421,7 +426,7 @@ function copyable(text, shown) {
 }
 /* Explorer links exist only for networks whose explorer address was checked. */
 function explorer(kind, id) {
-  if (!/xahau-test\.net/.test(rpc())) return null;
+  if (networkId !== TESTNET) return null;
   return el("a", { className: "ext", href: `https://testnet.xahauwin.com/${kind}/${id}`, target: "_blank", rel: "noopener", textContent: "explorer ↗" });
 }
 
@@ -449,10 +454,30 @@ function ask(title, { note = "", fields = [], ok = "OK" } = {}) {
 
 /* ---------- network ---------- */
 $("rpc").value = store("rpc") || "https://xahau-test.net";
-$("rpc").onchange = () => { store("rpc", $("rpc").value.trim()); details = {}; renderAccounts(); connectStream(); };
+$("rpc").onchange = async () => { store("rpc", $("rpc").value.trim()); details = {}; await network(); renderAccounts(); connectStream(); for (const a of accounts) refresh(a); };
 const rpc = () => $("rpc").value.trim().replace(/\/+$/, "");
 const faucet = () => rpc() + "/accounts";
 const streamUrl = (address) => rpc().replace(/^http/, "ws") + "/debugstream/" + address;
+
+/* Which network the node is on: shown beside the address, loudly for mainnet. */
+const MAINNET = 21337, TESTNET = 21338;
+let networkId = null;
+async function network() {
+  const pill = $("network");
+  pill.textContent = "…"; pill.className = "pill";
+  try { networkId = Number((await api("network", { rpc: rpc() })).network_id); }
+  catch (e) { networkId = null; pill.textContent = "unreachable"; pill.classList.add("err"); pill.title = e.message; $("mainnet").hidden = true; status(e.message, "err"); return; }
+  pill.title = "Network ID " + networkId;
+  pill.textContent = networkId === MAINNET ? "MAINNET" : networkId === TESTNET ? "testnet" : "network " + networkId;
+  pill.classList.toggle("main", networkId === MAINNET);
+  pill.classList.toggle("ok", networkId === TESTNET);
+  $("mainnet").hidden = networkId !== MAINNET;
+}
+/* On mainnet every signed transaction is confirmed first. */
+async function proceed(what) {
+  if (networkId !== MAINNET) return true;
+  return !!await ask("Send this on mainnet?", { note: `${what} This is Xahau mainnet: the transaction and its fee are real and cannot be undone.`, ok: "Send on mainnet" });
+}
 
 /* ---------- segmented views ---------- */
 function show(navId, viewId) {
@@ -779,7 +804,7 @@ async function fund(a) {
 }
 async function removeHook(a, k) {
   const note = `Sends a SetHook transaction from ${a.name} that deletes the hook at position ${k.position} (${short(k.hash)}). Its state stays on the ledger.`;
-  if (!await ask(`Remove hook ${k.position} from ${a.name}?`, { note, ok: "Remove hook" })) return;
+  if (!await ask(`Remove hook ${k.position} from ${a.name}?`, { note: note + (networkId === MAINNET ? " This is Xahau mainnet." : ""), ok: "Remove hook" })) return;
   try {
     track(await api("hooks/remove", { rpc: rpc(), address: a.address, position: k.position }), `SetHook · remove hook ${k.position} from ${a.name}`, [a.address]);
   } catch (e) { status(e.message, "err"); }
@@ -878,6 +903,7 @@ async function install() {
     // Always install what is in the open tab, as it is now.
     if (!fresh()) { await compile(); if (!fresh()) throw new Error(`${files[active].name}.rs did not compile; nothing installed`); }
     if (!hook_on.length) throw new Error("choose at least one transaction type under Fires on");
+    if (!await proceed(`Installs ${files[active].name}.rs on ${nameOf(address)}.`)) return;
     status("Installing hook", "busy");
     const r = await api("deploy", { rpc: rpc(), wasm: lastWasm, address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee });
     track(r, `SetHook · ${builtFile}.rs on ${nameOf(address)} at ${position}`, [address]);
@@ -908,8 +934,9 @@ async function sendTest() {
     }
     if (type === "Payment") Object.assign(body, { source_tag: $("t-tag").value.trim(), invoice_id: $("t-invoice").value.trim() });
     if (type === "Invoke") body.blob = $("t-blob").value.trim();
-    status(`Sending ${type}`, "busy");
     const what = type === "Invoke" ? "" : ` ${amount} ${issued ? $("t-currency").value.trim() : "XAH"}`;
+    if (!await proceed(`Sends a ${type}${what} from ${nameOf(address)}${destination ? " to " + nameOf(destination) : ""}.`)) return;
+    status(`Sending ${type}`, "busy");
     track(await api("transaction", body), `${type} · ${nameOf(address)}${destination ? " → " + nameOf(destination) : ""}${what}`, [address, destination]);
   } catch (e) { status(e.message, "err"); }
 }
@@ -1061,6 +1088,7 @@ addEventListener("keydown", (e) => {
   $("more-types").onclick = () => { document.querySelectorAll("#types .more").forEach((l) => l.hidden = false); $("types").classList.add("all"); $("more-types").remove(); };
 
   renderFiles(); renderAccounts(); compiledNote(); testForm(); applyHints(); connectStream();
+  network().then(renderAccounts); // explorer links depend on the network
   for (const a of accounts) refresh(a);
   log("buildlog", "Ready. Open a hook from the library or write one, then compile.", "dim");
 })().catch((e) => status(e.message, "err"));
