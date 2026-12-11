@@ -4,7 +4,9 @@
 //! Rust cannot be compiled in the browser, so the page talks to this server,
 //! which runs cargo. It listens on 127.0.0.1 only, and every API request
 //! must carry a token that is generated at startup and embedded in the page,
-//! so other websites cannot drive it.
+//! so other websites cannot drive it. The page loads no script, style or font
+//! from anywhere else: the editor is compiled into this binary, and a
+//! Content-Security-Policy refuses anything the server did not send.
 
 use crate::{
     chain, hex_or_text, namespace_bytes, quote_fee, rpc, set_hook, submit, wasm, xrpl, HookOptions,
@@ -19,6 +21,25 @@ use std::process::Command;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const PAGE: &str = include_str!("../web/index.html");
+
+/// The Monaco editor (MIT, see `web/vendor/monaco/LICENSE`), served under
+/// `/vs/`. Only the files the page needs: the editor, its worker, its icon
+/// font and the Rust grammar.
+macro_rules! monaco {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_bytes!(concat!("../web/vendor/monaco/vs/", $path)) as &[u8])),*]
+    };
+}
+const MONACO: &[(&str, &[u8])] = monaco![
+    "loader.js",
+    "editor/editor.main.js",
+    "editor/editor.main.css",
+    "editor/editor.main.nls.js",
+    "base/worker/workerMain.js",
+    "base/common/worker/simpleWorker.nls.js",
+    "basic-languages/rust/rust.js",
+    "base/browser/ui/codicons/codicon/codicon.ttf",
+];
 
 /// `(group, name, source)` of every example hook, collected by `build.rs`.
 const TEMPLATES: &[(&str, &str, &str)] = include!(concat!(env!("OUT_DIR"), "/templates.rs"));
@@ -61,13 +82,20 @@ pub fn serve(port: u16, hooks_path: Option<PathBuf>) -> Result<()> {
     println!("serving  http://{}", state.host);
     println!("data     {}", state.dir.display());
     for mut request in server.incoming_requests() {
-        let (status, content_type, body) = route(&mut state, &mut request);
-        let header = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()).unwrap();
-        let _ = request.respond(
-            Response::from_string(body)
-                .with_status_code(status)
-                .with_header(header),
-        );
+        let (status, content_type, body, policy) = route(&mut state, &mut request);
+        let header = |name: &str, value: &str| {
+            Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
+        };
+        let mut response = Response::from_data(body)
+            .with_status_code(status)
+            .with_header(header("Content-Type", content_type))
+            .with_header(header("X-Content-Type-Options", "nosniff"));
+        if let Some(policy) = policy {
+            response = response
+                .with_header(header("Content-Security-Policy", &policy))
+                .with_header(header("Referrer-Policy", "no-referrer"));
+        }
+        let _ = request.respond(response);
     }
     Ok(())
 }
@@ -80,30 +108,59 @@ fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
         .map(|h| h.value.as_str())
 }
 
-fn route(state: &mut State, request: &mut Request) -> (u16, &'static str, String) {
+/// Status, content type, body and, for the page, its Content-Security-Policy.
+type Reply = (u16, &'static str, Vec<u8>, Option<String>);
+
+fn route(state: &mut State, request: &mut Request) -> Reply {
     const JSON: &str = "application/json";
     // Refuse requests addressed to another name (DNS rebinding).
     let host = header(request, "Host").unwrap_or("");
     if host != state.host && host != state.host.replace("127.0.0.1", "localhost") {
-        return (403, "text/plain", "forbidden".into());
+        return (403, "text/plain", "forbidden".into(), None);
     }
     let url = request.url().to_string();
-    if request.method() == &Method::Get && (url == "/" || url.starts_with("/?")) {
-        return (
-            200,
-            "text/html; charset=utf-8",
-            PAGE.replace("{{token}}", &state.token),
+    let get = request.method() == &Method::Get;
+    if get && (url == "/" || url.starts_with("/?")) {
+        // Scripts run only if this server sent them: the page's own script
+        // carries a nonce made for this response, everything else must come
+        // from this origin. The page may connect to this server and to the
+        // node's debug stream (a WebSocket at an address the user chooses).
+        let mut nonce = [0u8; 16];
+        if getrandom::getrandom(&mut nonce).is_err() {
+            return (500, "text/plain", "no randomness".into(), None);
+        }
+        let nonce = hex::encode(nonce);
+        let policy = format!(
+            "default-src 'none'; script-src 'self' 'nonce-{nonce}'; \
+             style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; \
+             worker-src 'self'; connect-src 'self' ws: wss:; base-uri 'none'; \
+             frame-ancestors 'none'"
         );
+        let page = PAGE
+            .replace("{{token}}", &state.token)
+            .replace("{{nonce}}", &nonce);
+        return (200, "text/html; charset=utf-8", page.into(), Some(policy));
+    }
+    if let Some(path) = url.strip_prefix("/vs/").filter(|_| get) {
+        let path = path.split('?').next().unwrap_or("");
+        return match MONACO.iter().find(|(name, _)| *name == path) {
+            Some((name, bytes)) => {
+                let kind = match name.rsplit('.').next() {
+                    Some("js") => "text/javascript; charset=utf-8",
+                    Some("css") => "text/css; charset=utf-8",
+                    _ => "font/ttf",
+                };
+                (200, kind, bytes.to_vec(), None)
+            }
+            None => (404, "text/plain", "not found".into(), None),
+        };
     }
     if !url.starts_with("/api/") {
-        return (404, "text/plain", "not found".into());
+        return (404, "text/plain", "not found".into(), None);
     }
     if header(request, "X-Hooks-Token") != Some(state.token.as_str()) {
-        return (
-            403,
-            JSON,
-            json!({ "error": "missing or wrong token; reload the page" }).to_string(),
-        );
+        let error = json!({ "error": "missing or wrong token; reload the page" });
+        return (403, JSON, error.to_string().into(), None);
     }
     let mut text = String::new();
     let body: Value = match request.as_reader().take(4 << 20).read_to_string(&mut text) {
@@ -112,8 +169,11 @@ fn route(state: &mut State, request: &mut Request) -> (u16, &'static str, String
         Err(_) => Value::Null,
     };
     match api(state, &url, &body) {
-        Ok(v) => (200, JSON, v.to_string()),
-        Err(e) => (400, JSON, json!({ "error": format!("{e:#}") }).to_string()),
+        Ok(v) => (200, JSON, v.to_string().into(), None),
+        Err(e) => {
+            let error = json!({ "error": format!("{e:#}") });
+            (400, JSON, error.to_string().into(), None)
+        }
     }
 }
 

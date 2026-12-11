@@ -139,6 +139,14 @@ Rust cannot be compiled in the browser, so the page talks to this local
 server, which runs cargo. It listens on 127.0.0.1 only and keeps its project
 and account keys in `.hooks-builder/` in the folder it was started from.
 
+The page loads no code from the internet. The editor
+([Monaco](https://github.com/microsoft/monaco-editor) 0.45.0, MIT, in
+`cli/web/vendor/monaco/`) is compiled into the `hooks` binary, and a
+Content-Security-Policy refuses any script, style or font the server did
+not send. The only outside connections are the ones you direct at the node:
+transactions and queries go through the local server, and the debug stream
+is a WebSocket from the page to the node.
+
 ## Status
 
 Checked against the Xahau testnet (network 21338, build 2026.10.16), with

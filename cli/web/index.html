@@ -40,6 +40,17 @@
   .btn.ghost { border-color: transparent; color: var(--dim); }
   .btn.ghost:hover { color: var(--text); border-color: var(--line); }
   .btn:disabled { opacity: .45; cursor: default; }
+  /* Every click shows: a press, then a spinner while the work runs. */
+  .btn:active:not(:disabled), .seg button:active, .tpl:active, .file:active, .copy:active, #new-file:active { transform: translateY(1px); filter: brightness(.82); }
+  .types label:active, .filters label:active { filter: brightness(.82); }
+  .btn.working { opacity: 1; position: relative; color: transparent; pointer-events: none; }
+  .btn.working::after { content: ""; position: absolute; inset: 0; margin: auto; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--text); border-right-color: transparent; animation: spin .7s linear infinite; }
+  .btn.primary.working::after { border-color: var(--copper-ink); border-right-color: transparent; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .btn.working::after { animation-duration: 2s; } }
+  #toast { position: fixed; right: 14px; bottom: 36px; z-index: 20; max-width: min(420px, calc(100vw - 28px)); padding: 9px 12px; border-radius: 8px; border: 1px solid var(--line); border-left: 3px solid var(--faint); background: var(--surface); box-shadow: 0 6px 24px rgba(0, 0, 0, .28); font-size: 12px; overflow-wrap: anywhere; transition: opacity .15s, transform .15s; }
+  #toast[hidden] { display: block; opacity: 0; transform: translateY(6px); pointer-events: none; }
+  #toast.ok { border-left-color: var(--ok); } #toast.err { border-left-color: var(--err); } #toast.busy { border-left-color: var(--warn); }
   .label { font: 600 10px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
 
   /* top bar */
@@ -339,6 +350,8 @@
   <span class="keys"><kbd>⌘/Ctrl</kbd> <kbd>Enter</kbd> compile · <kbd>⌘/Ctrl</kbd> <kbd>S</kbd> save · <kbd>⌘/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Enter</kbd> send</span>
 </footer>
 
+<div id="toast" role="status" aria-live="polite" hidden></div>
+
 <dialog id="dlg">
   <form method="dialog">
     <h3 id="dlg-title"></h3>
@@ -351,7 +364,7 @@
   </form>
 </dialog>
 
-<script>
+<script nonce="{{nonce}}">
 const TOKEN = "{{token}}";
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k != null)); return e; };
@@ -380,13 +393,29 @@ function log(id, text, cls) {
   box.appendChild(line);
   box.scrollTop = box.scrollHeight;
 }
-function status(text, cls) { $("status").textContent = text; $("status").className = cls || ""; }
+let toastTimer = null;
+/* The status line, and the same message as a toast where it cannot be missed. */
+function status(text, cls) {
+  $("status").textContent = text; $("status").className = cls || "";
+  const t = $("toast");
+  t.textContent = text; t.className = cls || ""; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.hidden = true, cls === "err" ? 9000 : cls === "busy" ? 60000 : 3500);
+}
+/* Runs a button's work with the button showing a spinner until it is done. */
+async function working(button, work) {
+  if (button.classList.contains("working")) return;
+  button.classList.add("working"); button.setAttribute("aria-busy", "true");
+  try { return await work(); }
+  finally { button.classList.remove("working"); button.removeAttribute("aria-busy"); }
+}
 
 /* A value you click to copy. */
 function copyable(text, shown) {
   const b = el("button", { className: "copy", type: "button", textContent: shown || text, title: "Copy " + text });
   b.onclick = async () => {
-    try { await navigator.clipboard.writeText(text); b.classList.add("done"); setTimeout(() => b.classList.remove("done"), 900); } catch (e) { /* clipboard unavailable */ }
+    try { await navigator.clipboard.writeText(text); b.classList.add("done"); setTimeout(() => b.classList.remove("done"), 900); status("Copied " + short(text, 10), "ok"); }
+    catch (e) { status("Could not copy: the clipboard is unavailable", "err"); }
   };
   return b;
 }
@@ -437,6 +466,7 @@ function show(navId, viewId) {
 for (const nav of ["inspector-tabs", "console-tabs"]) {
   document.querySelectorAll(`#${nav} button`).forEach((b) => b.onclick = () => show(nav, b.dataset.view));
 }
+$("download").addEventListener("click", () => status(`Saved ${builtFile}.hook.wasm`, "ok"));
 $("clear-console").onclick = () => {
   const view = document.querySelector("#console .view.on .scroll");
   view.textContent = "";
@@ -598,11 +628,12 @@ function startEditor(initial) {
   return new Promise((resolve) => {
     const fallback = () => resolve(plainEditor(initial));
     const s = document.createElement("script");
-    s.src = "https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js";
+    // The editor is served by this server (it is compiled into the binary).
+    s.src = "/vs/loader.js";
     s.onerror = fallback;
     s.onload = () => {
       try {
-        require.config({ paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs" } });
+        require.config({ paths: { vs: "/vs" } });
         require(["vs/editor/editor.main"], () => {
           monacoApi = monaco;
           editorTheme(); dark.addEventListener("change", editorTheme);
@@ -630,7 +661,7 @@ async function compile() {
   const button = $("compile"), file = files[active].name;
   if (button.disabled) return;
   persist();
-  button.disabled = true; button.textContent = "Compiling…";
+  button.disabled = true; button.textContent = "Compiling…"; button.setAttribute("aria-busy", "true");
   status(`Compiling ${file}.rs`, "busy");
   show("console-tabs", "c-build");
   log("buildlog", `[${stamp()}] compiling ${file}.rs`, "dim");
@@ -673,7 +704,7 @@ async function compile() {
     lastWasm = null; builtFile = null;
     log("buildlog", e.message, "err"); status(e.message, "err");
   }
-  button.disabled = false; button.textContent = "Compile";
+  button.disabled = false; button.textContent = "Compile"; button.removeAttribute("aria-busy");
   $("download").disabled = !lastWasm;
   compiledNote(); renderFiles();
 }
@@ -714,24 +745,27 @@ function renderAccounts() {
       card.appendChild(el("div", { className: "hookrow" },
         el("div", { className: "top" }, `hook ${k.position}`, copyable(k.hash, short(k.hash)),
           el("span", { style: "flex:1" }),
-          el("button", { className: "btn small", type: "button", textContent: "Remove hook", onclick: () => removeHook(a, k) })),
+          el("button", { className: "btn small", type: "button", textContent: "Remove hook", onclick: (e) => working(e.currentTarget, () => removeHook(a, k)) })),
         el("div", {}, "fires on ", el("span", { className: "on", textContent: (k.on || []).join(", ") || "nothing" })),
         el("div", {}, "namespace ", copyable(k.namespace, short(k.namespace)))));
     }
     if (d.hooks && !d.hooks.length) card.appendChild(el("div", { className: "hookrow", textContent: "no hooks installed" }));
     card.appendChild(el("div", { className: "acts" },
-      ...[["Fund", fund], ["Refresh", refresh], ["Remove account", remove]].map(([label, fn]) =>
-        el("button", { className: "btn small", type: "button", textContent: label, onclick: () => fn(a) }))));
+      ...[["Fund", fund], ["Refresh", (x) => refresh(x, true)], ["Remove account", remove]].map(([label, fn]) =>
+        el("button", { className: "btn small", type: "button", textContent: label, onclick: (e) => working(e.currentTarget, () => fn(a)) }))));
     list.appendChild(card);
   }
   const before = $("st-hook").value;
   stateHooks();
   if ($("st-hook").value !== before && $("v-state").classList.contains("on")) loadState();
 }
-async function refresh(a) {
+async function refresh(a, announce) {
   try { details[a.address] = await api("accounts/info", { rpc: rpc(), address: a.address }); }
   catch (e) { details[a.address] = { error: e.message }; }
   renderAccounts();
+  if (announce === undefined) return;
+  const d = details[a.address];
+  status(d.error ? `${a.name}: ${d.error}` : `${a.name} refreshed: ${xah(d.balance)}, ${d.hooks.length} hook${d.hooks.length === 1 ? "" : "s"}`, d.error ? "err" : "ok");
 }
 const refreshAddress = (address) => { const a = accounts.find((x) => x.address === address); return a ? refresh(a) : null; };
 async function fund(a) {
@@ -754,8 +788,9 @@ async function remove(a) {
   if (!await ask(`Remove ${a.name}?`, { note: "Its secret key is deleted from this machine. The account stays on the ledger.", ok: "Remove account" })) return;
   accounts = (await api("accounts/remove", { address: a.address })).accounts;
   renderAccounts();
+  status(`${a.name} removed from this machine`, "ok");
 }
-document.querySelectorAll("[data-act]").forEach((b) => b.onclick = async () => {
+document.querySelectorAll("[data-act]").forEach((b) => b.onclick = () => working(b, async () => {
   const creating = b.dataset.act === "create";
   const fields = [{ name: "name", label: "Name", value: ["Alice", "Bob", "Carol", "Dave"][accounts.length] || "Account " + (accounts.length + 1) }];
   if (!creating) fields.push({ name: "secret", type: "password", label: "ed25519 secret key (64 hex characters)" });
@@ -764,8 +799,9 @@ document.querySelectorAll("[data-act]").forEach((b) => b.onclick = async () => {
   try {
     accounts = (await api(creating ? "accounts/create" : "accounts/import", answer)).accounts;
     renderAccounts(); connectStream();
+    status(`${answer.name} ${creating ? "created" : "imported"}. Fund it from the faucet to use it.`, "ok");
   } catch (e) { status(e.message, "err"); }
-});
+}));
 
 /* ---------- transactions and their results ---------- */
 function describe(t) {
@@ -830,7 +866,8 @@ function track(r, title, involved) {
   status(`${title}: submitted, waiting for a ledger`, "busy");
   follow(card, r.result.hash, involved);
 }
-$("set-hook").onclick = async () => {
+$("set-hook").onclick = (e) => working(e.currentTarget, install);
+async function install() {
   const address = $("d-account").value;
   const hook_on = [...document.querySelectorAll("#types input:checked")].map((c) => c.value);
   try {
@@ -845,7 +882,7 @@ $("set-hook").onclick = async () => {
     const r = await api("deploy", { rpc: rpc(), wasm: lastWasm, address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee });
     track(r, `SetHook · ${builtFile}.rs on ${nameOf(address)} at ${position}`, [address]);
   } catch (e) { status(e.message, "err"); }
-};
+}
 function testForm() {
   const type = $("t-type").value, issued = $("t-asset").value === "issued" || type === "TrustSet";
   $("t-destination-row").hidden = type === "TrustSet";
@@ -876,7 +913,7 @@ async function sendTest() {
     track(await api("transaction", body), `${type} · ${nameOf(address)}${destination ? " → " + nameOf(destination) : ""}${what}`, [address, destination]);
   } catch (e) { status(e.message, "err"); }
 }
-$("run-test").onclick = sendTest;
+$("run-test").onclick = () => working($("run-test"), sendTest);
 
 /* ---------- state viewer ---------- */
 function stateHooks() {
@@ -918,7 +955,7 @@ async function loadState() {
 }
 $("st-account").onchange = async () => { await refreshAddress($("st-account").value); stateHooks(); loadState(); };
 $("st-hook").onchange = () => { $("st-hook").dataset.custom = $("st-hook").value ? "" : "1"; stateHooks(); loadState(); };
-$("st-refresh").onclick = loadState;
+$("st-refresh").onclick = (e) => working(e.currentTarget, async () => { await loadState(); status("State read", "ok"); });
 
 /* ---------- debug stream ---------- */
 let socket = null;
@@ -968,7 +1005,7 @@ document.querySelectorAll("#stream-tools input").forEach((i) => i.addEventListen
 /* ---------- keys ---------- */
 addEventListener("keydown", (e) => {
   if (!(e.metaKey || e.ctrlKey)) return;
-  if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); show("inspector-tabs", "v-test"); sendTest(); }
+  if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); show("inspector-tabs", "v-test"); $("run-test").click(); }
   else if (e.key === "Enter") { e.preventDefault(); compile(); }
   else if (e.key.toLowerCase() === "s") { e.preventDefault(); persist(); status(`Saved ${files[active].name}.rs in this browser`, "ok"); }
 }, true);
