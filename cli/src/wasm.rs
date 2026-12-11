@@ -98,12 +98,12 @@ pub const API: &[&str] = &[
 /// The deepest block nesting the testnet has been seen to accept. A hook
 /// nested 35 deep was rejected with temMALFORMED; the exact limit between
 /// the two was not measured.
-const MAX_TESTED_DEPTH: usize = 32;
+pub const MAX_TESTED_DEPTH: usize = 32;
 
 /// The ledger's limit on a hook's worst-case execution count. On the testnet
 /// a hook the node counted at 89144 was refused; this checker's estimate for
 /// it was 91692.
-const MAX_WORST_CASE: u64 = 65535;
+pub const MAX_WORST_CASE: u64 = 65535;
 
 #[derive(Default)]
 pub struct Report {

@@ -7,7 +7,8 @@
 //! so other websites cannot drive it.
 
 use crate::{
-    chain, namespace_bytes, quote_fee, rpc, set_hook, submit, wasm, xrpl, HookOptions, TARGET,
+    chain, hex_or_text, namespace_bytes, quote_fee, rpc, set_hook, submit, wasm, xrpl, HookOptions,
+    TARGET,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -176,15 +177,35 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             )
             .unwrap_or(Value::Null);
             // Each entry of the Hooks array is one position in the chain;
-            // an empty position has no HookHash.
-            let hooks: Vec<Value> = objects["account_objects"]
+            // an empty position has no HookHash. Namespace and HookOn are on
+            // the entry when they override the hook definition's.
+            let mut hooks = Vec::new();
+            for (position, h) in objects["account_objects"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .flat_map(|o| o["Hooks"].as_array().into_iter().flatten().enumerate())
-                .filter(|(_, h)| h["Hook"]["HookHash"].is_string())
-                .map(|(position, h)| json!({ "position": position, "hash": h["Hook"]["HookHash"] }))
-                .collect();
+            {
+                let h = &h["Hook"];
+                let Some(hash) = h["HookHash"].as_str() else {
+                    continue;
+                };
+                let definition = rpc(rpc_url, "ledger_entry", json!({ "hook_definition": hash }))
+                    .unwrap_or(Value::Null);
+                let field = |name: &str| {
+                    h[name]
+                        .as_str()
+                        .or(definition["node"][name].as_str())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                hooks.push(json!({
+                    "position": position,
+                    "hash": hash,
+                    "namespace": field("HookNamespace"),
+                    "on": fires_on(&field("HookOn")),
+                }));
+            }
             Ok(json!({ "balance": info["account_data"]["Balance"], "hooks": hooks }))
         }
         "/api/deploy" => {
@@ -209,11 +230,25 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 hook_on: xrpl::hook_on(&types)?,
                 namespace: namespace_bytes(namespace)?,
                 fee: body["fee"].as_u64(),
-                position: 0,
-                params: Vec::new(),
-                grants: Vec::new(),
+                position: body["position"].as_u64().unwrap_or(0) as usize,
+                params: params(&body["params"])?,
+                grants: body["grants"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|g| {
+                        let hash: [u8; 32] = hex::decode(text(g, "hash")?)
+                            .ok()
+                            .and_then(|b| b.try_into().ok())
+                            .context("a grant's hook hash is 64 hex digits")?;
+                        Ok((hash, xrpl::decode_address(text(g, "account")?)?))
+                    })
+                    .collect::<Result<_>>()?,
                 delete: false,
             };
+            if options.position > 9 {
+                bail!("position is 0 to 9");
+            }
             let (fee, result) = set_hook(text(body, "rpc")?, &account, wasm, &options)?;
             Ok(json!({ "fee": fee, "result": summary(&result) }))
         }
@@ -239,18 +274,49 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 Some(d) => Some(xrpl::decode_address(d)?),
                 None => None,
             };
+            let opt = |key: &str| body[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let issued = match (opt("amount"), opt("currency"), opt("issuer")) {
+                (Some(amount), Some(currency), Some(issuer)) => Some(xrpl::Amount::Issued {
+                    value: xrpl::issued_value(amount)?,
+                    currency: xrpl::currency_code(currency)?,
+                    issuer: xrpl::decode_address(issuer)?,
+                }),
+                (_, None, None) => None,
+                _ => bail!("an issued amount needs an amount, a currency and an issuer"),
+            };
             let kind = match text(body, "type")? {
                 "Payment" => xrpl::Kind::Payment {
                     destination: destination.context("a payment needs a destination")?,
-                    amount: xrpl::Amount::Drops(
-                        body["drops"].as_u64().context("`drops` is required")?,
-                    ),
-                    source_tag: None,
-                    invoice_id: None,
+                    amount: match issued {
+                        Some(amount) => amount,
+                        None => xrpl::Amount::Drops(
+                            body["drops"].as_u64().context("an amount is required")?,
+                        ),
+                    },
+                    source_tag: match opt("source_tag") {
+                        Some(tag) => Some(tag.parse().context("the source tag is a number")?),
+                        None => None,
+                    },
+                    invoice_id: match opt("invoice_id") {
+                        Some(id) => Some(
+                            hex::decode(id)
+                                .ok()
+                                .and_then(|b| b.try_into().ok())
+                                .context("the invoice ID is 64 hex digits")?,
+                        ),
+                        None => None,
+                    },
                 },
                 "Invoke" => xrpl::Kind::Invoke {
                     destination,
-                    blob: None,
+                    blob: match opt("blob") {
+                        Some(blob) => Some(hex::decode(blob).context("the blob is hex")?),
+                        None => None,
+                    },
+                },
+                "TrustSet" => xrpl::Kind::TrustSet {
+                    limit: issued
+                        .context("a trust line needs a limit, a currency and an issuer")?,
                 },
                 other => bail!("unsupported transaction type `{other}`"),
             };
@@ -261,14 +327,138 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 last_ledger_sequence: now.current + 20,
                 fee_drops: 0,
                 kind,
-                params: Vec::new(),
+                params: params(&body["params"])?,
             };
             tx.fee_drops = quote_fee(rpc_url, &tx.fee_blob(&account)?)?;
             let result = submit(rpc_url, &tx.signed_blob(&account)?)?;
             Ok(json!({ "fee": tx.fee_drops, "result": summary(&result) }))
         }
+        "/api/tx" => {
+            let tx = rpc(
+                text(body, "rpc")?,
+                "tx",
+                json!({ "transaction": text(body, "hash")? }),
+            )?;
+            if tx["validated"] != true {
+                return Ok(json!({ "validated": false }));
+            }
+            let meta = &tx["meta"];
+            let executions: Vec<Value> = meta["HookExecutions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| {
+                    let e = &e["HookExecution"];
+                    let raw = u64::from_str_radix(e["HookReturnCode"].as_str().unwrap_or("0"), 16)
+                        .unwrap_or(0);
+                    let code = if raw >> 63 == 1 {
+                        -((raw & (u64::MAX >> 1)) as i64)
+                    } else {
+                        raw as i64
+                    };
+                    json!({
+                        "account": e["HookAccount"],
+                        "hash": e["HookHash"],
+                        "verdict": match e["HookResult"].as_u64() {
+                            Some(3) => "accept",
+                            Some(2) => "rollback",
+                            Some(1) => "wasm error",
+                            _ => "?",
+                        },
+                        "message": hex::decode(e["HookReturnString"].as_str().unwrap_or(""))
+                            .map(|b| String::from_utf8_lossy(&b).trim_end_matches('\0').to_string())
+                            .unwrap_or_default(),
+                        "code": code,
+                        "emitted": e["HookEmitCount"],
+                    })
+                })
+                .collect();
+            let mut state = [0usize; 3];
+            for node in meta["AffectedNodes"].as_array().into_iter().flatten() {
+                for (i, kind) in ["CreatedNode", "ModifiedNode", "DeletedNode"]
+                    .iter()
+                    .enumerate()
+                {
+                    if node[kind]["LedgerEntryType"] == "HookState" {
+                        state[i] += 1;
+                    }
+                }
+            }
+            let emitted: Vec<&Value> = meta["HookEmissions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| &e["HookEmission"]["EmittedTxnID"])
+                .filter(|h| h.is_string())
+                .collect();
+            Ok(json!({
+                "validated": true,
+                "result": meta["TransactionResult"],
+                "ledger": tx["ledger_index"],
+                "type": tx["TransactionType"],
+                "account": tx["Account"],
+                "destination": tx["Destination"],
+                "amount": tx["Amount"],
+                "is_emitted": tx["EmitDetails"].is_object(),
+                "executions": executions,
+                "state": { "created": state[0], "modified": state[1], "deleted": state[2] },
+                "emitted": emitted,
+            }))
+        }
+        "/api/hooks/state" => {
+            let result = rpc(
+                text(body, "rpc")?,
+                "account_namespace",
+                json!({ "account": text(body, "address")?, "namespace_id": text(body, "namespace")? }),
+            );
+            // An empty namespace is reported as an error by the node.
+            let entries: Vec<Value> = match &result {
+                Ok(r) => r["namespace_entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|e| json!({ "key": e["HookStateKey"], "data": e["HookStateData"] }))
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            Ok(json!({ "entries": entries }))
+        }
+        "/api/util/account-id" => Ok(json!({
+            "hex": hex::encode_upper(xrpl::decode_address(text(body, "address")?.trim())?),
+        })),
         _ => bail!("unknown endpoint {url}"),
     }
+}
+
+/// Hook parameters from the page: `[{ "name": .., "value": .. }]`, each side
+/// text, or hex after `0x`.
+fn params(list: &Value) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            Ok((
+                hex_or_text(text(p, "name")?)?,
+                hex_or_text(text(p, "value")?)?,
+            ))
+        })
+        .collect()
+}
+
+/// The transaction types a HookOn value fires on. A set bit means "do not
+/// fire", except bit 22 (SetHook), which is inverted.
+fn fires_on(hook_on: &str) -> Vec<&'static str> {
+    let Some(bits) = hex::decode(hook_on).ok().filter(|b| b.len() == 32) else {
+        return Vec::new();
+    };
+    xrpl::TRANSACTION_TYPES
+        .iter()
+        .filter(|(_, tt)| {
+            let set = bits[31 - (*tt / 8) as usize] >> (*tt % 8) & 1 == 1;
+            set == (*tt == 22)
+        })
+        .map(|(name, _)| *name)
+        .collect()
 }
 
 fn summary(result: &Value) -> Value {
@@ -417,6 +607,8 @@ fn compile(state: &mut State, source: &str) -> Result<Value> {
         "functions": report.functions,
         "loops": report.loops,
         "depth": report.max_depth,
+        "worst_case": report.worst_case,
+        "limits": { "depth": wasm::MAX_TESTED_DEPTH, "worst_case": wasm::MAX_WORST_CASE },
         "warnings": report.warnings(),
         "wasm": hex::encode(&cleaned),
     });

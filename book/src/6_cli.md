@@ -62,7 +62,7 @@ hooks send invoke
 
 Sends a transaction from the account, waits for it to be validated and
 prints each hook execution: accept or rollback, the return string and code,
-and how many state changes and emitted transactions it made.
+how many transactions it emitted, and how many state entries the transaction created, modified or deleted.
 
 | Kind | Transaction |
 | --- | --- |
@@ -101,14 +101,19 @@ hooks --account-file bob.json send payment --to <hook-account> --xah 5
 hooks serve
 ```
 
-Starts a local builder at `http://127.0.0.1:4300` with three views:
+Starts a local workbench at `http://127.0.0.1:4300`:
 
-- **Develop**: an editor, the example hooks as templates (grouped by where
-  they come from, with a filter), and a Compile button that reports the same
-  checks as `hooks build`.
-- **Deploy**: create, import and fund accounts, and install the compiled
-  hook.
-- **Test**: send a payment or invoke, and watch the node's debug stream.
+- **Library and editor**: the example hooks (grouped by where they come
+  from, with a filter), files in tabs, and a Compile button (Ctrl/Cmd+Enter)
+  that reports the same checks as `hooks build`, with meters for nesting
+  depth and execution budget.
+- **Deploy**: trigger types, namespace, position, install parameters and
+  grants for the compiled hook.
+- **Test**: send a Payment, Invoke or TrustSet with hook parameters.
+- **State**: the entries in a hook's namespace.
+- **Accounts**: create, import and fund accounts; remove installed hooks.
+- **Console**: build log, a result card per transaction (hook verdicts,
+  state entries changed, emitted transactions), and the node's debug stream.
 
 The server listens on 127.0.0.1 only. Its compile project and the accounts'
 secret keys are kept in `.hooks-builder/` in the folder it was started from.

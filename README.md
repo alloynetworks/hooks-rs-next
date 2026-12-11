@@ -116,9 +116,25 @@ rather than a fix. Differences in form:
 hooks serve
 ```
 
-Opens a builder at `http://127.0.0.1:4300`, modelled on the Xahau Hooks
-Builder: a Develop view (editor, templates, compile log), a Deploy view
-(accounts, SetHook, and a Remove hook button beside each installed hook) and a Test view (send a transaction, debug stream).
+Opens a workbench at `http://127.0.0.1:4300`, laid out on one screen:
+
+- **Library and editor.** The example hooks with a filter, several files in
+  tabs (kept in the browser), compile errors and the ledger checker's
+  warnings marked in the source, and meters for nesting depth and execution
+  budget against the ledger's limits.
+- **Deploy.** Trigger types, namespace, position, install parameters and
+  grants. Parameters documented in a hook's header are offered as rows, with
+  converters for numbers, text, accounts and currencies.
+- **Test.** Payment (XAH or issued), Invoke and TrustSet, with hook
+  parameters, source tag, invoice ID and blob.
+- **State.** The entries in a hook's namespace, reloaded after each
+  transaction.
+- **Accounts.** Create, import, fund; each installed hook with its triggers,
+  namespace and a Remove hook button.
+- **Console.** Build log; a card per transaction showing each hook's verdict,
+  message and return code, state entries changed, and the result of every
+  emitted transaction; the node's debug stream with filters.
+
 Rust cannot be compiled in the browser, so the page talks to this local
 server, which runs cargo. It listens on 127.0.0.1 only and keeps its project
 and account keys in `.hooks-builder/` in the folder it was started from.
@@ -173,12 +189,13 @@ real transactions:
   host call to fail, paths behind a transaction type outside the header's
   trigger list, 16 of the 17 flags in `destination_flag_guard`, and a few
   zero-value and oversize parameter cases.
-- **Web interface.** Templates, compile, create/import/remove account, fund,
-  set hook, invoke, payment and the debug stream were clicked through
-  against the testnet; the narrow layout was checked at 390 px.
-- `xpop_slot` and the three `unstable` functions are accepted by the
-  testnet. All seven `legacy` functions are rejected (`temMALFORMED`): do
-  not enable `legacy` for this network.
+- **Web interface.** On the testnet: compile with meters, install with
+  header-suggested parameters (number and account converters), Payment in
+  XAH and in an issued currency, source tag, TrustSet, Invoke with a
+  parameter, result cards including an emitted payment, the state viewer,
+  hook details and removal, the debug stream, light theme and a 375 px
+  layout. Not exercised: grants, position other than 0, invoice ID, blob,
+  the stream filters, and a checker warning shown in the editor.
 
 Host behaviour worth knowing:
 
