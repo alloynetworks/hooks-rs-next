@@ -35,9 +35,9 @@ macro_rules! prepare_remit_txn {
         let uri_len: usize = $uri_len;
         // A SourceTag on the payment becomes the DestinationTag of the Remit.
         // Port note: without a SourceTag the five 0x99 placeholder bytes stay
-        // in the emitted transaction, exactly as in the original, which
-        // probably meant to leave the tag out. 0x99 is not a field header
-        // this port knows; whether the ledger accepts it was not verified.
+        // in the buffer, exactly as in the original. On the testnet the
+        // emit is accepted and the transaction that lands carries no
+        // DestinationTag: the ledger drops those bytes.
         if matches!(
             otxn::field(sf::SourceTag, &mut $txn[DTAG_OUT..DTAG_OUT + 4]),
             Ok(4)
@@ -204,9 +204,11 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // PAYMENT TRANSACTION (tt=0) - Mint URIToken
     if matches!(txn_type, Ok(tt::PAYMENT)) {
         // Port note: the original does not tell incoming from outgoing
-        // payments (its header says "incoming"): a payment sent by the hook
-        // account also mints, with the Remit addressed to the hook account
-        // itself, and uses up the count.
+        // payments (its header says "incoming"), so a payment sent by the hook
+        // account also tries to mint, with the Remit addressed to the hook
+        // account itself. On the testnet that emit fails and the hook rolls
+        // back (the count is not used up), so the hook account cannot send
+        // payments while this hook is installed.
 
         // Check if configuration exists
         let prefix_len = match state::get(b"PREFIX", &mut prefix_buffer[..]) {

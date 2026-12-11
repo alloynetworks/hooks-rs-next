@@ -38,9 +38,9 @@ macro_rules! prepare_remit_txn {
         let uri_len: usize = $uri_len;
         // A SourceTag on the payment becomes the DestinationTag of the Remit.
         // Port note: without a SourceTag the five 0x99 placeholder bytes stay
-        // in the emitted transaction, exactly as in the original, which
-        // probably meant to leave the tag out. 0x99 is not a field header
-        // this port knows; whether the ledger accepts it was not verified.
+        // in the buffer, exactly as in the original. On the testnet the
+        // emit is accepted and the transaction that lands carries no
+        // DestinationTag: the ledger drops those bytes.
         if matches!(
             otxn::field(sf::SourceTag, &mut $txn[DTAG_OUT..DTAG_OUT + 4]),
             Ok(4)
@@ -131,8 +131,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
     // Only process Payments
     // Port note: the original does not tell incoming from outgoing payments
-    // (its header says "incoming"): a payment sent by the hook account also
-    // emits a Remit, addressed to the hook account itself.
+    // (its header says "incoming"), so a payment sent by the hook account
+    // also tries to emit a Remit, addressed to the hook account itself. On
+    // the testnet that emit fails and the hook rolls back, so the hook
+    // account cannot send payments while this hook is installed.
     if !matches!(otxn::txn_type(), Ok(tt::PAYMENT)) {
         accept(b"HMUR :: Not a Payment. Accepting.", line!() as i64);
     }

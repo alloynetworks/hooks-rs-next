@@ -157,12 +157,22 @@ real transactions:
   endorsements, emitted at quorum, payment delivered) and Peggy (oracle
   price read, PUSD issued for XAH, XAH returned for PUSD, a second vault by
   source tag). All 110 XahauHooks101 ports were installed with SetHook and
-  accepted. Twelve of them, at least one from each of the eleven
-  folders, were also triggered and did what their headers say: accept and
-  reject by amount, state counter, install and invoke parameters, the
-  account-flag guard, an emitted XAH payment, an emitted issued-currency
-  payment, an emitted Invoke, a Remit of an issued currency and a Remit
-  minting a URIToken, all delivered. The others were not triggered.
+  accepted, and all 110 were then triggered on the testnet. Every
+  outcome matched the port's code: accept and reject by amount (XAH and
+  issued), state counters and their owner-only settings, install and invoke
+  parameters, the account-flag guards, and emitted XAH payments,
+  issued-currency payments, Invokes and Remits (issued currency and minted
+  URITokens), each emitted transaction looked up on the ledger. What the
+  runs showed beyond the headers is recorded in Port notes: the Remit_URI
+  hooks roll back a payment sent by the hook account itself, and the 0x99
+  placeholder bytes are dropped by the ledger when there is no source tag.
+  `reject_outgoing_iou_multi` behaves as its code and port note say (unit
+  of 1, not 10). Emits to the originals' hardcoded accounts and currencies
+  were made but could not deliver (those accounts reject them or the hook
+  account holds none of the currency). Not triggered: rollbacks that need a
+  host call to fail, paths behind a transaction type outside the header's
+  trigger list, 16 of the 17 flags in `destination_flag_guard`, and a few
+  zero-value and oversize parameter cases.
 - **Web interface.** Templates, compile, create/import/remove account, fund,
   set hook, invoke, payment and the debug stream were clicked through
   against the testnet; the narrow layout was checked at 390 px.

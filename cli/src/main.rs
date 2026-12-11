@@ -566,7 +566,7 @@ pub(crate) fn namespace_bytes(namespace: &str) -> Result<[u8; 32]> {
     }
 }
 
-fn parse_params(params: &[String]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+pub(crate) fn parse_params(params: &[String]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     params
         .iter()
         .map(|p| {
@@ -672,10 +672,29 @@ fn report(url: &str, result: &Value) -> Result<()> {
                 _ => "?",
             };
             println!(
-                "hook     {verdict} on {}: {text:?} code {return_code}, {} state changes, {} emitted",
+                "hook     {verdict} on {}: {text:?} code {return_code}, {} emitted",
                 e["HookAccount"].as_str().unwrap_or("?"),
-                e["HookStateChangeCount"],
                 e["HookEmitCount"],
+            );
+        }
+        // Counted from the ledger entries the transaction touched: the
+        // HookStateChangeCount field of a hook execution does not match the
+        // entries actually written.
+        let mut state = [0usize; 3];
+        for node in tx["meta"]["AffectedNodes"].as_array().into_iter().flatten() {
+            for (i, kind) in ["CreatedNode", "ModifiedNode", "DeletedNode"]
+                .iter()
+                .enumerate()
+            {
+                if node[kind]["LedgerEntryType"] == "HookState" {
+                    state[i] += 1;
+                }
+            }
+        }
+        if state != [0; 3] {
+            println!(
+                "state    {} created, {} modified, {} deleted",
+                state[0], state[1], state[2]
             );
         }
         if outcome != "tesSUCCESS" {
@@ -686,7 +705,7 @@ fn report(url: &str, result: &Value) -> Result<()> {
     bail!("the transaction was not validated within 30 seconds")
 }
 
-fn hex_or_text(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn hex_or_text(s: &str) -> Result<Vec<u8>> {
     match s.strip_prefix("0x") {
         Some(h) => Ok(hex::decode(h)?),
         None => Ok(s.as_bytes().to_vec()),
