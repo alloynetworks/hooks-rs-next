@@ -48,18 +48,14 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"IMNE :: Invoke Multi Native Emit :: Called.");
 
     // Hook and origin accounts (the original ignores both return values)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Transaction type
     let tt = otxn::txn_type();
 
-    if eq20(&hook_acc, &otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
         accept(
             b"IMNE :: Accepted :: Outgoing payment accepted",
             line!() as i64,
@@ -76,7 +72,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // Handle ttINVOKE (type 99) for setting parameters
     if matches!(tt, Ok(tt::INVOKE)) {
         // Verify hook owner
-        if !eq20(&otxn_acc, &hook_acc) {
+        if !eq20(otxn_acc, hook_acc) {
             rollback(
                 b"IMNE :: Error: Only hook owner can change settings",
                 line!() as i64,

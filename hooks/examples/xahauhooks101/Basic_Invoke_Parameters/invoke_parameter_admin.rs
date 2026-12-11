@@ -35,13 +35,13 @@ pub extern "C" fn hook(_: u32) -> i64 {
     };
 
     // Get origin transaction account
-    let mut otxn_acc: AccountId = [0; 20];
-    if !matches!(otxn::field(sf::Account, &mut otxn_acc), Ok(20)) {
+    let mut otxn_acc = Slot::<20>::uninit();
+    let Some(otxn_acc) = otxn::field_exact(sf::Account, &mut otxn_acc) else {
         rollback(
             b"BIP :: Error :: Failed to get origin account.",
             line!() as i64,
         );
-    }
+    };
 
     // The parameter name is also the state key
     let a_acc_key = b"A_ACC";
@@ -49,7 +49,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // Get transaction type
     if matches!(otxn::txn_type(), Ok(tt::INVOKE)) {
         // Check if from hook owner and setting A_ACC
-        if eq20(&hook_acc, &otxn_acc) {
+        if eq20(&hook_acc, otxn_acc) {
             let mut a_acc_buf: AccountId = [0; 20];
             let a_acc_len = otxn::param(a_acc_key, &mut a_acc_buf);
 
@@ -84,7 +84,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
             }
 
             // Reject if not from admin account
-            if !eq20(&otxn_acc, &admin_acc) {
+            if !eq20(otxn_acc, &admin_acc) {
                 rollback(
                     b"BIP :: Error :: Invoke from non-admin account rejected.",
                     line!() as i64,

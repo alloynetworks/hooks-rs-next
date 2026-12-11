@@ -75,20 +75,19 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
     trace::msg(b"IVOIR :: Invoke IOU Remit :: Called.");
 
-    let hook_acc = hook::account().unwrap_or([0; 20]);
+    hook_account!(hook_acc);
 
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     let otxn_tt = otxn::txn_type();
 
-    if eq20(&hook_acc, &otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
         done!(b"IVOIR :: Outgoing payment accepted.");
     }
 
     // Handle ttINVOKE for setting parameters
     if matches!(otxn_tt, Ok(tt::INVOKE)) {
-        if !eq20(&otxn_acc, &hook_acc) {
+        if !eq20(otxn_acc, hook_acc) {
             nope!(b"IVOIR :: Error: Only hook owner can change settings.");
         }
 
@@ -125,7 +124,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
         let mut ac_param: AccountId = [0; 20];
         if matches!(otxn::param(AC_KEY, &mut ac_param), Ok(n) if n > 0) {
-            if eq20(&ac_param, &hook_acc) {
+            if eq20(&ac_param, hook_acc) {
                 nope!(b"IVOIR :: Error: F_ACC cannot match hook account.");
             }
             if state::set(AC_KEY, &ac_param).is_err() {
@@ -192,7 +191,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
             nope!(b"IVOIR :: Error: ISSUER state not set.");
         }
 
-        if eq20(&ftxn_acc, &hook_acc) {
+        if eq20(&ftxn_acc, hook_acc) {
             nope!(b"IVOIR :: Error: F_ACC cannot match hook account.");
         }
 
@@ -261,9 +260,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
         let amounts_len = 4 + amount_len_out + 2;
 
         // Fill transaction fields
-        if let Ok(acc) = hook::account() {
-            txn[71..91].copy_from_slice(&acc);
-        }
+        let _ = hook::account_into(&mut txn[71..91]);
         txn[93..113].copy_from_slice(&ftxn_acc);
 
         let _ = etxn::reserve(1);

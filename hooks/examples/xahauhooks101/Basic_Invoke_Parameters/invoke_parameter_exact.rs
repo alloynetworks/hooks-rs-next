@@ -26,14 +26,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"BIP :: Basic Invoke Parameter :: Called.");
 
     // Get the Hook account (the original ignores the return value)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
     // Get the Originating account of the transaction
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     let txn_type = otxn::txn_type();
 
@@ -41,7 +37,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let exact_key = b"EXACT";
 
     if matches!(txn_type, Ok(tt::INVOKE)) {
-        if !eq20(&hook_acc, &otxn_acc) {
+        if !eq20(hook_acc, otxn_acc) {
             rollback(
                 b"BIP :: Error :: Only hook owner can invoke.",
                 line!() as i64,
@@ -92,7 +88,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let exact_amount = u64::from_be_bytes(exact_buf);
 
     // Accept all outgoing payments
-    if eq20(&hook_acc, &otxn_acc) {
+    if eq20(hook_acc, otxn_acc) {
         accept(b"BIP :: Accepted :: Outgoing payment.", line!() as i64);
     }
 

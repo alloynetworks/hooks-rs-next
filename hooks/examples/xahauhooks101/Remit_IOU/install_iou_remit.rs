@@ -67,11 +67,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"IIR :: Install IOU Remit :: Called.");
 
     // Get hook account
-    let hook_acc = hook::account().unwrap_or([0; 20]);
+    hook_account!(hook_acc);
 
     // Get origin account
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Get install parameters
     let mut exact_buf = [0u8; 8];
@@ -110,7 +109,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     }
 
     // Ensure the accounts are unique
-    if eq20(&ftxn_acc, &hook_acc) {
+    if eq20(&ftxn_acc, hook_acc) {
         nope!(b"IIR :: Error: F_ACC matches hook account.");
     }
 
@@ -118,7 +117,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let otxn_tt = otxn::txn_type();
 
     // If the transaction is outgoing from the hook account, accept it
-    if eq20(&hook_acc, &otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
         done!(b"IIR :: Outgoing payment accepted.");
     }
 
@@ -190,9 +189,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let amounts_len = 4 + amount_len_out + 2;
 
     // Fill transaction fields
-    if let Ok(acc) = hook::account() {
-        txn[71..91].copy_from_slice(&acc);
-    }
+    let _ = hook::account_into(&mut txn[71..91]);
 
     txn[93..113].copy_from_slice(&ftxn_acc);
 

@@ -84,11 +84,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let exact_amount_drops: u64 = exact_amount_value * 1_000_000; // Convert to drops
 
     // Get hook account
-    let hook_acc = hook::account().unwrap_or([0; 20]);
+    hook_account!(hook_acc);
 
     // Get origin account
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Transaction type
     let otxn_tt = otxn::txn_type();
@@ -97,7 +96,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // Port note: only an outgoing Payment is accepted here. Any other outgoing
     // transaction type (the C header says "Outgoing transactions") carries on
     // and is rolled back below as "Non-XAH payment", so install on Payment only.
-    if eq20(&hook_acc, &otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
         done!(b"HIR :: Outgoing payment accepted.");
     }
 
@@ -164,9 +163,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let amounts_len = 4 + amount_len_out + 2;
 
     // Fill transaction fields
-    if let Ok(acc) = hook::account() {
-        txn[71..91].copy_from_slice(&acc);
-    }
+    let _ = hook::account_into(&mut txn[71..91]);
 
     txn[93..113].copy_from_slice(&FTXN_ACC);
 

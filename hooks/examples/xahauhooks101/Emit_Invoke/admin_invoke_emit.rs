@@ -53,9 +53,7 @@ fn prepare_txn(txn: &mut [u8; TXN_SIZE]) -> usize {
     .wrapping_add(1);
     txn[FLS_OUT..FLS_OUT + 4].copy_from_slice(&fls.to_be_bytes());
     txn[LLS_OUT..LLS_OUT + 4].copy_from_slice(&fls.wrapping_add(4).to_be_bytes());
-    if let Ok(acc) = hook::account() {
-        txn[ACCOUNT_OUT..ACCOUNT_OUT + 20].copy_from_slice(&acc);
-    }
+    let _ = hook::account_into(&mut txn[ACCOUNT_OUT..ACCOUNT_OUT + 20]);
     let len = match etxn::details(&mut txn[EMIT_OUT..]) {
         Ok(n) => (EMIT_OUT + n).min(TXN_SIZE),
         Err(_) => C_TXN_SIZE,
@@ -92,33 +90,29 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"AIE :: Admin Invoke Emit :: Called.");
 
     // Get the hook account (this account)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
     // Get the originating account (sender of invoke/payment)
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Transaction type
     let otxn_tt = otxn::txn_type();
 
     // Accept outgoing payments from the hook account
-    if eq20(&hook_acc, &otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
         accept(b"AIE :: Accepted :: Outgoing payment", line!() as i64);
     }
 
     // Handle admin-controlled emission via ttINVOKE
     if matches!(otxn_tt, Ok(tt::INVOKE)) {
         // Fetch admin from install-time parameter
-        let mut admin_acc: AccountId = [0; 20];
-        if !matches!(hook::param(b"ADMIN", &mut admin_acc), Ok(20)) {
+        let mut admin_acc = Slot::<20>::uninit();
+        let Some(admin_acc) = hook::param_exact(b"ADMIN", &mut admin_acc) else {
             rollback(b"AIE :: Error: ADMIN not set", line!() as i64);
-        }
+        };
 
         // Only allow admin to emit
-        if !eq20(&otxn_acc, &admin_acc) {
+        if !eq20(otxn_acc, admin_acc) {
             accept(
                 b"AIE :: Accepted :: Non-admin invoke passed through",
                 line!() as i64,
@@ -126,14 +120,14 @@ pub extern "C" fn hook(_: u32) -> i64 {
         }
 
         // Fetch DEST from invoke parameter
-        let mut dest_acc: AccountId = [0; 20];
-        if !matches!(otxn::param(b"DEST", &mut dest_acc), Ok(20)) {
+        let mut dest_acc = Slot::<20>::uninit();
+        let Some(dest_acc) = otxn::param_exact(b"DEST", &mut dest_acc) else {
             rollback(b"AIE :: Error: DEST not provided", line!() as i64);
-        }
+        };
 
         // Build and emit the Invoke transaction to DEST
-        txn[ACCOUNT_OUT..ACCOUNT_OUT + 20].copy_from_slice(&hook_acc);
-        txn[DEST_OUT..DEST_OUT + 20].copy_from_slice(&dest_acc);
+        txn[ACCOUNT_OUT..ACCOUNT_OUT + 20].copy_from_slice(hook_acc);
+        txn[DEST_OUT..DEST_OUT + 20].copy_from_slice(&dest_acc[..]);
         txn[DTAG_OUT..DTAG_OUT + 4].copy_from_slice(&0u32.to_be_bytes());
         let len = prepare_txn(txn);
         let emithash = match etxn::emit(&txn[..len]) {

@@ -57,14 +57,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"IMNE :: Install Multi Native Emit :: Called.");
 
     // ACCOUNT: Hook Account (the original ignores the return value)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
     // ACCOUNT: Origin Tx Account
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Get the amount to receive from the hook param
     let mut exact_buf = [0u8; 8];
@@ -92,19 +88,19 @@ pub extern "C" fn hook(_: u32) -> i64 {
     }
 
     // Get the first account from the hook param
-    let mut ftxn_acc1: AccountId = [0; 20];
-    if !matches!(hook::param(b"F_ACC1", &mut ftxn_acc1), Ok(20)) {
+    let mut ftxn_acc1 = Slot::<20>::uninit();
+    let Some(ftxn_acc1) = hook::param_exact(b"F_ACC1", &mut ftxn_acc1) else {
         rollback(b"IMNE :: Error: Account F_ACC1 not set", line!() as i64);
-    }
+    };
 
     // Get the second account from the hook param
-    let mut ftxn_acc2: AccountId = [0; 20];
-    if !matches!(hook::param(b"F_ACC2", &mut ftxn_acc2), Ok(20)) {
+    let mut ftxn_acc2 = Slot::<20>::uninit();
+    let Some(ftxn_acc2) = hook::param_exact(b"F_ACC2", &mut ftxn_acc2) else {
         rollback(b"IMNE :: Error: Account F_ACC2 not set", line!() as i64);
-    }
+    };
 
     // Ensure the accounts are unique
-    if eq20(&ftxn_acc1, &ftxn_acc2) {
+    if eq20(ftxn_acc1, ftxn_acc2) {
         rollback(
             b"IMNE :: Error: Matching accounts found. Bailing..",
             line!() as i64,
@@ -115,7 +111,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let tt = otxn::txn_type();
 
     // If the transaction is outgoing from the hook account, accept it
-    if eq20(&hook_acc, &otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
         accept(
             b"IMNE :: Accepted : Outgoing payment transaction accepted",
             line!() as i64,
@@ -157,11 +153,11 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // Prepare the first payment transactions
     let amount_out_drops = amount_out.wrapping_mul(1_000_000);
     let tx1 = buffer!(txn::XRP_PAYMENT_SIZE);
-    let prepared1 = txn::xrp_payment(tx1, &ftxn_acc1, amount_out_drops, Some(0), Some(0));
+    let prepared1 = txn::xrp_payment(tx1, ftxn_acc1, amount_out_drops, Some(0), Some(0));
 
     // Prepare the second payment transaction
     let tx2 = buffer!(txn::XRP_PAYMENT_SIZE);
-    let prepared2 = txn::xrp_payment(tx2, &ftxn_acc2, amount_out_drops, Some(0), Some(0));
+    let prepared2 = txn::xrp_payment(tx2, ftxn_acc2, amount_out_drops, Some(0), Some(0));
 
     // Emit the transactions and check if they were successful.
     // PREPARE_PAYMENT_SIMPLE ignores host errors, which then make the emit

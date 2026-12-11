@@ -86,20 +86,19 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
     trace::msg(b"IVMIR :: Invoke Multi IOU Remit :: Called.");
 
-    let hook_acc = hook::account().unwrap_or([0; 20]);
+    hook_account!(hook_acc);
 
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     let otxn_tt = otxn::txn_type();
 
-    if eq20(&hook_acc, &otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
         done!(b"IVMIR :: Outgoing payment accepted.");
     }
 
     // Handle ttINVOKE
     if matches!(otxn_tt, Ok(tt::INVOKE)) {
-        if !eq20(&otxn_acc, &hook_acc) {
+        if !eq20(otxn_acc, hook_acc) {
             nope!(b"IVMIR :: Error: Only hook owner can change settings.");
         }
 
@@ -137,7 +136,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
         // Set F_ACC1
         if matches!(otxn::param(AC1_KEY, &mut param), Ok(20)) {
-            if eq20(&param, &hook_acc) {
+            if eq20(&param, hook_acc) {
                 nope!(b"IVMIR :: Error: F_ACC1 cannot match hook account.");
             }
             if state::set(AC1_KEY, &param).is_err() {
@@ -148,7 +147,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
         // Set F_ACC2
         if matches!(otxn::param(AC2_KEY, &mut param), Ok(20)) {
-            if eq20(&param, &hook_acc) {
+            if eq20(&param, hook_acc) {
                 nope!(b"IVMIR :: Error: F_ACC2 cannot match hook account.");
             }
             if state::set(AC2_KEY, &param).is_err() {

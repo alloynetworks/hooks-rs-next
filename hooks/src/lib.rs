@@ -54,10 +54,10 @@ pub type Keylet = [u8; 34];
 pub mod prelude {
     pub use crate::codes::{keylet, sf, tt};
     pub use crate::control::{accept, rollback};
-    pub use crate::{buffer, guard};
+    pub use crate::{buffer, guard, hook_account, otxn_account};
     pub use crate::{eq20, eq32};
     pub use crate::{etxn, float, hook, ledger, otxn, slot, state, sto, trace, txn, util};
-    pub use crate::{AccountId, Error, Hash, Keylet, OrRollback, Result, Xfl};
+    pub use crate::{AccountId, Error, Hash, Keylet, OrRollback, Result, Slot, Xfl};
 }
 
 #[inline(always)]
@@ -158,6 +158,65 @@ macro_rules! buffer {
             &mut *core::ptr::addr_of_mut!(BUF)
         }
     }};
+}
+
+/// A place on the stack for the host to write a fixed-size value into. It
+/// is not zeroed first, and the value is read where the host wrote it: no
+/// instructions are spent on either, which is what a C hook's uninitialized
+/// `uint8_t buf[20]` costs.
+///
+/// ```ignore
+/// let mut slot = Slot::uninit();
+/// let me: &AccountId = hook::account_in(&mut slot);
+/// ```
+pub type Slot<const N: usize> = core::mem::MaybeUninit<[u8; N]>;
+
+/// Fills `slot` with a host call that cannot fail, so its return code is not
+/// looked at. Only for such calls: nothing else initializes the slot.
+#[inline(always)]
+pub(crate) fn fill<const N: usize>(
+    slot: &mut Slot<N>,
+    call: impl FnOnce(u32, u32) -> i64,
+) -> &[u8; N] {
+    let _ = call(slot.as_mut_ptr() as u32, N as u32);
+    // The host wrote all N bytes.
+    unsafe { slot.assume_init_ref() }
+}
+
+/// Fills `slot` with a host call and returns its contents only if the host
+/// wrote exactly `N` bytes.
+#[inline(always)]
+pub(crate) fn fill_exact<const N: usize>(
+    slot: &mut Slot<N>,
+    call: impl FnOnce(u32, u32) -> i64,
+) -> Option<&[u8; N]> {
+    if call(slot.as_mut_ptr() as u32, N as u32) == N as i64 {
+        Some(unsafe { slot.assume_init_ref() })
+    } else {
+        None
+    }
+}
+
+/// Declares `$name: &AccountId` holding the account the hook is installed
+/// on. `hook_account!(me);` is short for a [`Slot`] and
+/// [`hook::account_in`]: the lightest way to read the account.
+#[macro_export]
+macro_rules! hook_account {
+    ($name:ident) => {
+        let mut $name = $crate::Slot::<20>::uninit();
+        let $name: &$crate::AccountId = $crate::hook::account_in(&mut $name);
+    };
+}
+
+/// Declares `$name: &AccountId` holding the account that sent the
+/// originating transaction. `otxn_account!(sender);` is short for a
+/// [`Slot`] and [`otxn::account_in`].
+#[macro_export]
+macro_rules! otxn_account {
+    ($name:ident) => {
+        let mut $name = $crate::Slot::<20>::uninit();
+        let $name: &$crate::AccountId = $crate::otxn::account_in(&mut $name);
+    };
 }
 
 /// Runs a host call that fills a fixed-size output. The buffer is left

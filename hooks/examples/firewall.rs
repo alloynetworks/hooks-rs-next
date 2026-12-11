@@ -26,14 +26,14 @@ pub extern "C" fn hook(_: u32) -> i64 {
         accept(b"Firewall: not a payment, passing.", 1);
     }
 
-    let mut sender: AccountId = [0; 20];
-    if !matches!(otxn::field(sf::Account, &mut sender), Ok(20)) {
+    let mut sender = Slot::<20>::uninit();
+    let Some(sender) = otxn::field_exact(sf::Account, &mut sender) else {
         rollback(b"Firewall: could not read the sender.", 2);
-    }
+    };
 
     // Our own outgoing payments are never blocked.
     let me = hook::account().or_rollback(b"Firewall: could not read the hook account.");
-    if eq20(&sender, &me) {
+    if eq20(sender, &me) {
         accept(b"Firewall: outgoing payment, passing.", 3);
     }
 
@@ -42,18 +42,18 @@ pub extern "C" fn hook(_: u32) -> i64 {
         rollback(b"Firewall: \"blns\" parameter must be 32 bytes.", 4);
     }
 
-    let mut blacklist_accid: AccountId = [0; 20];
-    if !matches!(hook::param(b"blaccid", &mut blacklist_accid), Ok(20)) {
+    let mut blacklist_accid = Slot::<20>::uninit();
+    let Some(blacklist_accid) = hook::param_exact(b"blaccid", &mut blacklist_accid) else {
         rollback(b"Firewall: \"blaccid\" parameter must be 20 bytes.", 5);
-    }
+    };
 
     // Same key shape as the blacklist hook: the account ID right-aligned in
     // 32 zero bytes.
     let mut key: Hash = [0; 32];
-    key[12..].copy_from_slice(&sender);
+    key[12..].copy_from_slice(&sender[..]);
 
     let mut status = [0u8; 1];
-    match state::foreign_get(&key, &blacklist_ns, &blacklist_accid, &mut status) {
+    match state::foreign_get(&key, &blacklist_ns, blacklist_accid, &mut status) {
         Err(Error::DOESNT_EXIST) => accept(b"Firewall: sender is not blacklisted, allowing.", 6),
         Ok(1) if status[0] == 1 => rollback(
             b"Firewall: blocking transaction from blacklisted account.",

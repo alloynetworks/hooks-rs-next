@@ -34,10 +34,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
         accept(b"Blacklist: not an Invoke, passing.", 1);
     }
 
-    let mut sender: AccountId = [0; 20];
-    if !matches!(otxn::field(sf::Account, &mut sender), Ok(20)) {
+    let mut sender = Slot::<20>::uninit();
+    let Some(sender) = otxn::field_exact(sf::Account, &mut sender) else {
         rollback(b"Blacklist: could not read the sender.", 2);
-    }
+    };
 
     // Authorization: the sender must be the admin parameter, or the hook
     // account itself.
@@ -49,18 +49,18 @@ pub extern "C" fn hook(_: u32) -> i64 {
         }
         _ => rollback(b"Blacklist: \"admin\" parameter must be 20 bytes.", 3),
     }
-    if !eq20(&sender, &admin) {
+    if !eq20(sender, &admin) {
         rollback(b"Blacklist: sender is not the admin.", 4);
     }
 
     // The instruction, taken from the HookParameters of the Invoke.
-    let mut acc: AccountId = [0; 20];
-    if !matches!(otxn::param(b"acc", &mut acc), Ok(20)) {
+    let mut acc = Slot::<20>::uninit();
+    let Some(acc) = otxn::param_exact(b"acc", &mut acc) else {
         rollback(
             b"Blacklist: \"acc\" parameter must be a 20-byte AccountID.",
             5,
         );
-    }
+    };
 
     let mut op = [0u8; 1];
     if !matches!(otxn::param(b"op", &mut op), Ok(1)) {
@@ -76,7 +76,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // State key: the account ID right-aligned in 32 zero bytes (the firewall
     // builds the same key).
     let mut key: Hash = [0; 32];
-    key[12..].copy_from_slice(&acc);
+    key[12..].copy_from_slice(&acc[..]);
 
     if op[0] == 1 {
         if state::set(&key, &[1]).is_err() {

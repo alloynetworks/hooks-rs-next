@@ -58,14 +58,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"IIE :: Install IOU Emit :: Called.");
 
     // ACCOUNT: Hook Account (the original ignores the return value)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
     // ACCOUNT: Origin Tx Account
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Get the amount to receive from the hook param
     let mut exact_buf = [0u8; 8];
@@ -90,25 +86,25 @@ pub extern "C" fn hook(_: u32) -> i64 {
     }
 
     // Get the recipient account from the hook param
-    let mut ftxn_acc: AccountId = [0; 20];
-    if !matches!(hook::param(b"F_ACC", &mut ftxn_acc), Ok(20)) {
+    let mut ftxn_acc = Slot::<20>::uninit();
+    let Some(ftxn_acc) = hook::param_exact(b"F_ACC", &mut ftxn_acc) else {
         rollback(b"IIE :: Error: Account F_ACC not set", line!() as i64);
-    }
+    };
 
     // Get the IOU currency from the hook param
-    let mut currency = [0u8; 20];
-    if !matches!(hook::param(b"CURRENCY", &mut currency), Ok(20)) {
+    let mut currency = Slot::<20>::uninit();
+    let Some(currency) = hook::param_exact(b"CURRENCY", &mut currency) else {
         rollback(b"IIE :: Error: Currency not set", line!() as i64);
-    }
+    };
 
     // Get the IOU issuer from the hook param
-    let mut issuer: AccountId = [0; 20];
-    if !matches!(hook::param(b"ISSUER", &mut issuer), Ok(20)) {
+    let mut issuer = Slot::<20>::uninit();
+    let Some(issuer) = hook::param_exact(b"ISSUER", &mut issuer) else {
         rollback(b"IIE :: Error: Issuer not set", line!() as i64);
-    }
+    };
 
     // Ensure the accounts are unique
-    if eq20(&ftxn_acc, &hook_acc) {
+    if eq20(ftxn_acc, hook_acc) {
         rollback(
             b"IIE :: Error: Matching accounts found. Bailing..",
             line!() as i64,
@@ -119,7 +115,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let tt = otxn::txn_type();
 
     // If the transaction is outgoing from the hook account, accept it
-    if eq20(&hook_acc, &otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
         accept(
             b"IIE :: Accepted : Outgoing payment transaction accepted",
             line!() as i64,
@@ -172,7 +168,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
                                                            // writes the same field into the transaction.
     let amt_out = buffer!(49);
     if amount_xfl
-        .to_sto(amt_out, Some(&currency), Some(&issuer), sf::Amount)
+        .to_sto(amt_out, Some(currency), Some(issuer), sf::Amount)
         .is_err()
     {
         rollback(
@@ -183,15 +179,8 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
     // Prepare the IOU payment transaction
     let tx = buffer!(txn::ISSUED_PAYMENT_SIZE);
-    let prepared = txn::issued_payment(
-        tx,
-        &ftxn_acc,
-        amount_xfl,
-        &currency,
-        &issuer,
-        Some(0),
-        Some(0),
-    );
+    let prepared =
+        txn::issued_payment(tx, ftxn_acc, amount_xfl, currency, issuer, Some(0), Some(0));
 
     // Emit the transaction and check if it was successful.
     // PREPARE_PAYMENT_SIMPLE_TRUSTLINE ignores host errors, which then make

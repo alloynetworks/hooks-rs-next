@@ -37,13 +37,13 @@ pub extern "C" fn hook(_: u32) -> i64 {
     };
 
     // Get origin transaction account
-    let mut otxn_acc: AccountId = [0; 20];
-    if !matches!(otxn::field(sf::Account, &mut otxn_acc), Ok(20)) {
+    let mut otxn_acc = Slot::<20>::uninit();
+    let Some(otxn_acc) = otxn::field_exact(sf::Account, &mut otxn_acc) else {
         rollback(
             b"BIP :: Error :: Failed to get origin account.",
             line!() as i64,
         );
-    }
+    };
 
     // Check if the transaction is of type INVOKE
     if !matches!(otxn::txn_type(), Ok(tt::INVOKE)) {
@@ -54,16 +54,16 @@ pub extern "C" fn hook(_: u32) -> i64 {
     }
 
     // Get admin account from hook parameter
-    let mut admin_acc: AccountId = [0; 20];
-    if !matches!(hook::param(b"A_ACC", &mut admin_acc), Ok(20)) {
+    let mut admin_acc = Slot::<20>::uninit();
+    let Some(admin_acc) = hook::param_exact(b"A_ACC", &mut admin_acc) else {
         rollback(
             b"BIP :: Error :: Misconfigured. Admin account not set as Hook Parameter.",
             line!() as i64,
         );
-    }
+    };
 
     // Check if the origin account is either the hook account or the admin account
-    if !eq20(&otxn_acc, &hook_acc) && !eq20(&otxn_acc, &admin_acc) {
+    if !eq20(otxn_acc, &hook_acc) && !eq20(otxn_acc, admin_acc) {
         rollback(
             b"BIP :: Error :: Invoke from non-authorized account rejected.",
             line!() as i64,
@@ -73,7 +73,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // Port note: the original uses TRACEVAR on the 20-byte buffer, which
     // traces the buffer's memory address as a number; it probably meant
     // TRACEHEX, so the account ID is traced as hex here.
-    trace::trace(b"admin_acc", &admin_acc, true);
+    trace::trace(b"admin_acc", admin_acc, true);
 
     // The Invoke transaction is from an authorized account
     accept(

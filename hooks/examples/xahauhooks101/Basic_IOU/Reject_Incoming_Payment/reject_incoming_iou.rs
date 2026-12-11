@@ -19,21 +19,17 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"RII :: Reject Incoming IOU :: Called.");
 
     // Get the Hook account
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
-    trace::trace(b"hook_acc", &hook_acc, true);
+    trace::trace(b"hook_acc", hook_acc, true);
 
     // Get the Originating account of the transaction
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
-    trace::trace(b"otxn_acc", &otxn_acc, true);
+    trace::trace(b"otxn_acc", otxn_acc, true);
 
     // Reject all outgoing payments
-    if eq20(&hook_acc, &otxn_acc) {
+    if eq20(hook_acc, otxn_acc) {
         rollback(b"RII :: Rejected :: Outgoing payment.", line!() as i64);
     }
 

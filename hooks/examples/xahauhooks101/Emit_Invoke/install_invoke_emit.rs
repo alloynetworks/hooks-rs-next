@@ -52,9 +52,7 @@ fn prepare_txn(txn: &mut [u8; TXN_SIZE]) -> usize {
     .wrapping_add(1);
     txn[FLS_OUT..FLS_OUT + 4].copy_from_slice(&fls.to_be_bytes());
     txn[LLS_OUT..LLS_OUT + 4].copy_from_slice(&fls.wrapping_add(4).to_be_bytes());
-    if let Ok(acc) = hook::account() {
-        txn[ACCOUNT_OUT..ACCOUNT_OUT + 20].copy_from_slice(&acc);
-    }
+    let _ = hook::account_into(&mut txn[ACCOUNT_OUT..ACCOUNT_OUT + 20]);
     let len = match etxn::details(&mut txn[EMIT_OUT..]) {
         Ok(n) => (EMIT_OUT + n).min(TXN_SIZE),
         Err(_) => C_TXN_SIZE,
@@ -103,30 +101,26 @@ pub extern "C" fn hook(_: u32) -> i64 {
     }
 
     // Get the Hook account (this account)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
-    trace::trace(b"hook_acc", &hook_acc, true);
+    hook_account!(hook_acc);
+    trace::trace(b"hook_acc", hook_acc, true);
 
     // Get the originating account (sender of payment)
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
-    trace::trace(b"otxn_acc", &otxn_acc, true);
+    otxn_account!(otxn_acc);
+    trace::trace(b"otxn_acc", otxn_acc, true);
 
     // Fetch DEST parameter from install-time hook parameters
-    let mut dest_buf: AccountId = [0; 20];
-    if !matches!(hook::param(b"DEST", &mut dest_buf), Ok(20)) {
+    let mut dest_buf = Slot::<20>::uninit();
+    let Some(dest_buf) = hook::param_exact(b"DEST", &mut dest_buf) else {
         rollback(
             b"IIE :: Error :: DEST parameter not set or invalid.",
             line!() as i64,
         );
-    }
+    };
     // Set destination to the install-time parameter
-    txn[DEST_OUT..DEST_OUT + 20].copy_from_slice(&dest_buf);
+    txn[DEST_OUT..DEST_OUT + 20].copy_from_slice(&dest_buf[..]);
 
     // Set account to the hook account
-    txn[ACCOUNT_OUT..ACCOUNT_OUT + 20].copy_from_slice(&hook_acc);
+    txn[ACCOUNT_OUT..ACCOUNT_OUT + 20].copy_from_slice(hook_acc);
 
     // Set destination tag to 0
     txn[DTAG_OUT..DTAG_OUT + 4].copy_from_slice(&0u32.to_be_bytes());

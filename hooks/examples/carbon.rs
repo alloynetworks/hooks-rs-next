@@ -34,19 +34,19 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // Hooks run for incoming and outgoing transactions: compare the sender
     // with the hook account.
     let hook_acc = hook::account().or_rollback(b"Carbon: could not read the hook account");
-    let mut otxn_acc: AccountId = [0; 20];
-    if !matches!(otxn::field(sf::Account, &mut otxn_acc), Ok(20)) {
+    let mut otxn_acc = Slot::<20>::uninit();
+    let Some(otxn_acc) = otxn::field_exact(sf::Account, &mut otxn_acc) else {
         rollback(b"Carbon: sfAccount missing", 1);
-    }
-    if !eq20(&hook_acc, &otxn_acc) {
+    };
+    if !eq20(&hook_acc, otxn_acc) {
         accept(b"Carbon: incoming payment", 0);
     }
 
     // The beneficiary is an install parameter.
-    let mut carbon_acc: AccountId = [0; 20];
-    if !matches!(hook::param(b"carbon_acc", &mut carbon_acc), Ok(20)) {
+    let mut carbon_acc = Slot::<20>::uninit();
+    let Some(carbon_acc) = hook::param_exact(b"carbon_acc", &mut carbon_acc) else {
         rollback(b"Carbon: carbon_acc parameter missing or not 20 bytes", 2);
-    }
+    };
 
     // sfAmount is 8 bytes for XAH (drops) and 48 bytes for an issued amount.
     let amount = buffer!(48);
@@ -73,7 +73,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // EmitDetails are filled in by xrp_payment.
     etxn::reserve(1).or_rollback(b"Carbon: could not reserve an emit slot");
     let out = buffer!(txn::XRP_PAYMENT_SIZE);
-    let len = match txn::xrp_payment(out, &carbon_acc, drops_to_send, None, None) {
+    let len = match txn::xrp_payment(out, carbon_acc, drops_to_send, None, None) {
         Ok(n) => n.min(txn::XRP_PAYMENT_SIZE),
         Err(_) => rollback(b"Carbon: could not build the payment", 4),
     };

@@ -73,10 +73,9 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
     trace::msg(b"IMIR :: Install Multi IOU Remit :: Called.");
 
-    let hook_acc = hook::account().unwrap_or([0; 20]);
+    hook_account!(hook_acc);
 
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Get install parameters
     let mut exact_buf = [0u8; 8];
@@ -125,7 +124,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
     let otxn_tt = otxn::txn_type();
 
-    if eq20(&hook_acc, &otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(otxn_tt, Ok(tt::PAYMENT)) {
         done!(b"IMIR :: Outgoing payment accepted.");
     }
 

@@ -70,20 +70,16 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let exact_amount_drops: u64 = exact_amount_value * 1_000_000; // Convert to drops
 
     // ACCOUNT: Hook Account (the original ignores the return value)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
     // ACCOUNT: Origin Tx Account
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // To know the type of origin txn
     let tt = otxn::txn_type();
 
     // If the transaction is outgoing from the hook account, accept it
-    if eq20(&hook_acc, &otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
         accept(
             b"HMNE :: Accepted : Outgoing payment transaction accepted",
             line!() as i64,

@@ -28,15 +28,11 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"BSM :: Basic State Management :: called");
 
     // (the original ignores the return values of both calls)
-    let hook_acct: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acct);
 
-    let mut otx_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otx_acc);
+    otxn_account!(otx_acc);
 
-    if !eq20(&hook_acct, &otx_acc) {
+    if !eq20(hook_acct, otx_acc) {
         rollback(
             b"Error: Only hook owner can invoke this hook",
             line!() as i64,

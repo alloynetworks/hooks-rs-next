@@ -28,32 +28,28 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"ANE :: Admin Native Emit :: Called.");
 
     // Hook and origin accounts (the original ignores both return values)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Transaction type
     let tt = otxn::txn_type();
 
     // Accept outgoing payments
-    if eq20(&hook_acc, &otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
         accept(b"ANE :: Accepted :: Outgoing payment", line!() as i64);
     }
 
     // Handle ttINVOKE
     if matches!(tt, Ok(tt::INVOKE)) {
         // Get admin from hook param
-        let mut admin_acc: AccountId = [0; 20];
-        if !matches!(hook::param(b"ADMIN", &mut admin_acc), Ok(20)) {
+        let mut admin_acc = Slot::<20>::uninit();
+        let Some(admin_acc) = hook::param_exact(b"ADMIN", &mut admin_acc) else {
             rollback(b"ANE :: Error: ADMIN not set", line!() as i64);
-        }
+        };
 
         // Check if invoker is admin
-        if !eq20(&otxn_acc, &admin_acc) {
+        if !eq20(otxn_acc, admin_acc) {
             accept(
                 b"ANE :: Accepted :: Non-admin invoke passed through",
                 line!() as i64,
@@ -66,10 +62,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
             rollback(b"ANE :: Error: AMT not provided", line!() as i64);
         }
 
-        let mut dest_acc: AccountId = [0; 20];
-        if !matches!(otxn::param(b"DEST", &mut dest_acc), Ok(20)) {
+        let mut dest_acc = Slot::<20>::uninit();
+        let Some(dest_acc) = otxn::param_exact(b"DEST", &mut dest_acc) else {
             rollback(b"ANE :: Error: DEST not provided", line!() as i64);
-        }
+        };
 
         let amt_xah = u64::from_be_bytes(amt_buf);
         if amt_xah == 0 {
@@ -84,7 +80,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
         let tx = buffer!(txn::XRP_PAYMENT_SIZE);
         // PREPARE_PAYMENT_SIMPLE ignores host errors, which then make the emit
         // fail; a payment that cannot be built ends in the same rollback.
-        let emitted = match txn::xrp_payment(tx, &dest_acc, amt_drops, Some(0), Some(0)) {
+        let emitted = match txn::xrp_payment(tx, dest_acc, amt_drops, Some(0), Some(0)) {
             Ok(len) => etxn::emit(&tx[..len.min(txn::XRP_PAYMENT_SIZE)]).is_ok(),
             Err(_) => false,
         };

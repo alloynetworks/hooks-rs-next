@@ -25,22 +25,19 @@ pub extern "C" fn hook(_: u32) -> i64 {
 
     // Outgoing tx from the hook account passes
     // (the original ignores the return value of hook_account)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
+    hook_account!(hook_acc);
+
+    let mut sender = Slot::<20>::uninit();
+    let Some(sender) = otxn::field_exact(sf::Account, &mut sender) else {
+        rollback(b"Could not read sender", line!() as i64);
     };
 
-    let mut sender: AccountId = [0; 20];
-    if !matches!(otxn::field(sf::Account, &mut sender), Ok(20)) {
-        rollback(b"Could not read sender", line!() as i64);
-    }
-
-    if eq20(&hook_acc, &sender) {
+    if eq20(hook_acc, sender) {
         accept(b"Outgoing tx passed", line!() as i64);
     }
 
     // Load the sender AccountRoot into slot 1, sfFlags into slot 2
-    let kl: Keylet = match util::keylet(&util::KeyletSpec::Account(&sender)) {
+    let kl: Keylet = match util::keylet(&util::KeyletSpec::Account(sender)) {
         Ok(kl) => kl,
         Err(_) => rollback(b"Could not build sender keylet", line!() as i64),
     };

@@ -40,44 +40,40 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"AIE :: Admin IOU Emit :: Called.");
 
     // Hook and origin accounts (the original ignores both return values)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Transaction type
     let tt = otxn::txn_type();
 
     // Accept outgoing payments
-    if eq20(&hook_acc, &otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
         accept(b"AIE :: Accepted :: Outgoing payment", line!() as i64);
     }
 
     // Handle ttINVOKE
     if matches!(tt, Ok(tt::INVOKE)) {
         // Get admin from hook param
-        let mut admin_acc: AccountId = [0; 20];
-        if !matches!(hook::param(b"ADMIN", &mut admin_acc), Ok(20)) {
+        let mut admin_acc = Slot::<20>::uninit();
+        let Some(admin_acc) = hook::param_exact(b"ADMIN", &mut admin_acc) else {
             rollback(b"AIE :: Error: ADMIN not set", line!() as i64);
-        }
+        };
 
         // Get currency from hook param
-        let mut currency = [0u8; 20];
-        if !matches!(hook::param(b"CURRENCY", &mut currency), Ok(20)) {
+        let mut currency = Slot::<20>::uninit();
+        let Some(currency) = hook::param_exact(b"CURRENCY", &mut currency) else {
             rollback(b"AIE :: Error: CURRENCY not set", line!() as i64);
-        }
+        };
 
         // Get issuer from hook param
-        let mut issuer: AccountId = [0; 20];
-        if !matches!(hook::param(b"ISSUER", &mut issuer), Ok(20)) {
+        let mut issuer = Slot::<20>::uninit();
+        let Some(issuer) = hook::param_exact(b"ISSUER", &mut issuer) else {
             rollback(b"AIE :: Error: ISSUER not set", line!() as i64);
-        }
+        };
 
         // Check if invoker is admin
-        if !eq20(&otxn_acc, &admin_acc) {
+        if !eq20(otxn_acc, admin_acc) {
             accept(
                 b"AIE :: Accepted :: Non-admin invoke passed through",
                 line!() as i64,
@@ -90,10 +86,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
             rollback(b"AIE :: Error: AMT not provided", line!() as i64);
         }
 
-        let mut dest_acc: AccountId = [0; 20];
-        if !matches!(otxn::param(b"DEST", &mut dest_acc), Ok(20)) {
+        let mut dest_acc = Slot::<20>::uninit();
+        let Some(dest_acc) = otxn::param_exact(b"DEST", &mut dest_acc) else {
             rollback(b"AIE :: Error: DEST not provided", line!() as i64);
-        }
+        };
         let amt_iou = u64::from_be_bytes(amt_buf);
         if amt_iou == 0 {
             rollback(b"AIE :: Error: AMT must be positive", line!() as i64);
@@ -111,7 +107,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
                                                        // `txn::issued_payment` writes the same field into the transaction.
         let amt_out = buffer!(49);
         if amount_xfl
-            .to_sto(amt_out, Some(&currency), Some(&issuer), sf::Amount)
+            .to_sto(amt_out, Some(currency), Some(issuer), sf::Amount)
             .is_err()
         {
             rollback(
@@ -121,15 +117,8 @@ pub extern "C" fn hook(_: u32) -> i64 {
         }
 
         let tx = buffer!(txn::ISSUED_PAYMENT_SIZE);
-        let prepared = txn::issued_payment(
-            tx,
-            &dest_acc,
-            amount_xfl,
-            &currency,
-            &issuer,
-            Some(0),
-            Some(0),
-        );
+        let prepared =
+            txn::issued_payment(tx, dest_acc, amount_xfl, currency, issuer, Some(0), Some(0));
 
         // PREPARE_PAYMENT_SIMPLE_TRUSTLINE ignores host errors, which then
         // make the emit fail; a payment that cannot be built ends in the same

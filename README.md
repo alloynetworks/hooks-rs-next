@@ -109,6 +109,11 @@ rather than a fix. Differences in form:
   intent.
 - Loops that only copied bytes are plain copies, and Peggy uses a single
   exit (see the book, "Nesting depth").
+- The hook's account and the sending account are read with `hook_account!`
+  and `otxn_account!`, which let the host write into uninitialized stack
+  space as C does. With that, the ports are the same size as their C
+  originals built with clang `-O2`, and hooks without loops cost about 5%
+  more per transaction (see the book, "Keeping a hook light").
 
 ## Web interface
 

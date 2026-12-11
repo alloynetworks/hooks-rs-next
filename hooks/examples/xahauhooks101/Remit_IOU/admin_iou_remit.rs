@@ -156,9 +156,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let amounts_len = 4 + amount_len + 2;
 
     // Fill transaction fields
-    if let Ok(acc) = hook::account() {
-        txn[71..91].copy_from_slice(&acc);
-    }
+    let _ = hook::account_into(&mut txn[71..91]);
 
     txn[93..113].copy_from_slice(&dest_acc);
 

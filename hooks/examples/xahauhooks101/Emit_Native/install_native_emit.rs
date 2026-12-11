@@ -55,14 +55,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"INE :: Install Native Emit :: Called.");
 
     // ACCOUNT: Hook Account (the original ignores the return value)
-    let hook_acc: AccountId = match hook::account() {
-        Ok(acc) => acc,
-        Err(_) => [0; 20],
-    };
+    hook_account!(hook_acc);
 
     // ACCOUNT: Origin Tx Account
-    let mut otxn_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otxn_acc);
+    otxn_account!(otxn_acc);
 
     // Get the amount to receive from the hook param
     let mut exact_buf = [0u8; 8];
@@ -87,13 +83,13 @@ pub extern "C" fn hook(_: u32) -> i64 {
     }
 
     // Get the first account from the hook param
-    let mut ftxn_acc: AccountId = [0; 20];
-    if !matches!(hook::param(b"F_ACC", &mut ftxn_acc), Ok(20)) {
+    let mut ftxn_acc = Slot::<20>::uninit();
+    let Some(ftxn_acc) = hook::param_exact(b"F_ACC", &mut ftxn_acc) else {
         rollback(b"INE :: Error: Account F_ACC not set", line!() as i64);
-    }
+    };
 
     // Ensure the accounts are unique
-    if eq20(&ftxn_acc, &hook_acc) {
+    if eq20(ftxn_acc, hook_acc) {
         rollback(
             b"INE :: Error: Matching accounts found. Bailing..",
             line!() as i64,
@@ -104,7 +100,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     let tt = otxn::txn_type();
 
     // If the transaction is outgoing from the hook account, accept it
-    if eq20(&hook_acc, &otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
+    if eq20(hook_acc, otxn_acc) && matches!(tt, Ok(tt::PAYMENT)) {
         accept(
             b"INE :: Accepted : Outgoing payment transaction accepted",
             line!() as i64,
@@ -146,7 +142,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     // Prepare the first payment transactions
     let amount_out_drops = amount_out.wrapping_mul(1_000_000);
     let tx = buffer!(txn::XRP_PAYMENT_SIZE);
-    let prepared = txn::xrp_payment(tx, &ftxn_acc, amount_out_drops, Some(0), Some(0));
+    let prepared = txn::xrp_payment(tx, ftxn_acc, amount_out_drops, Some(0), Some(0));
 
     // Emit the transaction and check if it was successful.
     // PREPARE_PAYMENT_SIMPLE ignores host errors, which then make the emit

@@ -55,8 +55,8 @@ macro_rules! prepare_remit_txn {
         $txn[FLS_OUT..FLS_OUT + 4].copy_from_slice(&fls.to_be_bytes());
         let lls = fls.wrapping_add(4);
         $txn[LLS_OUT..LLS_OUT + 4].copy_from_slice(&lls.to_be_bytes());
-        $txn[HOOK_ACC..HOOK_ACC + 20].copy_from_slice(&$hook_acc);
-        $txn[OTX_ACC..OTX_ACC + 20].copy_from_slice(&$dest_acc);
+        $txn[HOOK_ACC..HOOK_ACC + 20].copy_from_slice(&$hook_acc[..]);
+        $txn[OTX_ACC..OTX_ACC + 20].copy_from_slice(&$dest_acc[..]);
         // vlURI: length, data, then the end marker 0xE1, byte by byte.
         // Port note: the length is written as one byte, as in the original,
         // which is only a valid length prefix up to 192 bytes; a longer URI
@@ -123,11 +123,10 @@ pub extern "C" fn hook(_: u32) -> i64 {
     trace::msg(b"HMUR :: Hardcoded Multi URI Remit :: Called.");
 
     // Get Hook account
-    let hook_acc: AccountId = hook::account().unwrap_or([0; 20]);
+    hook_account!(hook_acc);
 
     // Get origin tx account (payer)
-    let mut otx_acc: AccountId = [0; 20];
-    let _ = otxn::field(sf::Account, &mut otx_acc);
+    otxn_account!(otx_acc);
 
     // Only process Payments
     // Port note: the original does not tell incoming from outgoing payments
