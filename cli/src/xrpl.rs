@@ -440,6 +440,8 @@ pub enum Kind {
         source_tag: Option<u32>,
         destination_tag: Option<u32>,
         invoice_id: Option<[u8; 32]>,
+        /// The data of a single memo.
+        memo: Option<Vec<u8>>,
     },
     Invoke {
         destination: Option<[u8; 20]>,
@@ -570,6 +572,17 @@ impl SimpleTx {
                 o.push(0xF1);
             }
         }
+        if let Kind::Payment {
+            memo: Some(memo), ..
+        } = &self.kind
+        {
+            field_id(&mut o, 15, 9); // Memos
+            field_id(&mut o, 14, 10); // Memo
+            field_id(&mut o, 7, 13); // MemoData
+            vl(&mut o, memo)?;
+            o.push(0xE1);
+            o.push(0xF1);
+        }
         if !self.params.is_empty() {
             field_id(&mut o, 15, 19); // HookParameters
             for (name, value) in &self.params {
@@ -674,6 +687,7 @@ mod tests {
                 source_tag: None,
                 destination_tag: None,
                 invoice_id: None,
+                memo: None,
             },
             params: Vec::new(),
         };
@@ -687,6 +701,18 @@ mod tests {
         // Destination is the last field.
         assert_eq!(blob[blob.len() - 22..blob.len() - 20], [0x83u8, 0x14]);
         assert_eq!(blob[blob.len() - 20..], [7u8; 20]);
+
+        // A memo follows it: Memos, Memo, MemoData, then the two end marks.
+        let mut tx = tx;
+        if let Kind::Payment { memo, .. } = &mut tx.kind {
+            *memo = Some(b"hi".to_vec());
+        }
+        let blob = hex::decode(tx.signed_blob(&account).unwrap()).unwrap();
+        assert_eq!(
+            blob[blob.len() - 7..],
+            [0xF9u8, 0xEA, 0x7D, 0x02, b'h', b'i', 0xE1, 0xF1][1..]
+        );
+        assert_eq!(blob[blob.len() - 8], 0xF9);
     }
 
     #[test]

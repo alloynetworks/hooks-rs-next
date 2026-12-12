@@ -110,6 +110,11 @@ Starts a local workbench at `http://127.0.0.1:4300`:
 - **Deploy**: trigger types, namespace, position, install parameters and
   grants for the compiled hook.
 - **Test**: send a Payment, Invoke or TrustSet with hook parameters.
+- **Fees**: each build shows what the hook costs, about 500 drops per byte
+  to install and its worst-case budget in drops on every transaction it
+  fires on, paid by that transaction's sender. **Estimate fee** under Deploy
+  and Test asks the node to price the transaction as filled in, hooks on
+  both parties included, without sending it.
 - **State**: the entries in a hook's namespace.
 - **Accounts**: create, import and fund accounts; remove installed hooks.
 - **Console**: build log, a result card per transaction (hook verdicts,
@@ -126,3 +131,6 @@ the keys are unencrypted, in a file only its owner can read.
 
 The page shows which network the node is on. On mainnet it shows a warning
 and asks before every signed transaction.
+
+The switch at the top of the page leads to the
+[compliance builder](7_compliance.md) and back.

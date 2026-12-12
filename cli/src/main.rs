@@ -262,6 +262,7 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
                         ),
                         None => None,
                     },
+                    memo: None,
                 },
                 "invoke" => xrpl::Kind::Invoke {
                     destination,
@@ -632,6 +633,27 @@ pub(crate) fn set_hook(
     wasm: &[u8],
     options: &HookOptions,
 ) -> Result<(u64, Value)> {
+    let (fee, blob) = prepare_hook(url, acct, wasm, options)?;
+    Ok((fee, submit(url, &blob)?))
+}
+
+/// What the node asks for installing the hook, in drops. Nothing is sent.
+pub(crate) fn hook_fee(
+    url: &str,
+    acct: &xrpl::Account,
+    wasm: &[u8],
+    options: &HookOptions,
+) -> Result<u64> {
+    Ok(prepare_hook(url, acct, wasm, options)?.0)
+}
+
+/// The SetHook transaction, signed, and its fee.
+fn prepare_hook(
+    url: &str,
+    acct: &xrpl::Account,
+    wasm: &[u8],
+    options: &HookOptions,
+) -> Result<(u64, String)> {
     if options.position > 9 {
         bail!("an account holds at most 10 hooks: position must be 0 to 9");
     }
@@ -653,7 +675,7 @@ pub(crate) fn set_hook(
         Some(f) => f,
         None => quote_fee(url, &tx.fee_blob(acct)?).context("pass --fee <drops>")?,
     };
-    Ok((tx.fee_drops, submit(url, &tx.signed_blob(acct)?)?))
+    Ok((tx.fee_drops, tx.signed_blob(acct)?))
 }
 
 fn deploy(

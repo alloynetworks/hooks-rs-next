@@ -132,6 +132,10 @@ Opens a workbench at `http://127.0.0.1:4300`, laid out on one screen:
   converters for numbers, text, accounts and currencies.
 - **Test.** Payment (XAH or issued), Invoke and TrustSet, with hook
   parameters, source tag, invoice ID and blob.
+- **Fees.** Each build shows what the hook costs to install and what it
+  adds to every transaction it fires on. "Estimate fee" under Deploy and
+  Test asks the node to price the transaction as filled in, without sending
+  it.
 - **State.** The entries in a hook's namespace, reloaded after each
   transaction.
 - **Accounts.** Create, import, fund; each installed hook with its triggers,
@@ -146,9 +150,11 @@ Opens a workbench at `http://127.0.0.1:4300`, laid out on one screen:
 compliance policy without writing code:
 
 - **Drag-and-drop rules.** Allow and deny lists, amount and volume limits,
-  allowed assets and transaction types, required fields (destination tag,
-  source tag, invoice ID, a named parameter) and a partial-payment ban,
-  each for incoming transactions, outgoing ones or both.
+  allowed assets, allowed or blocked transaction types, a cross-currency
+  ban, required fields (destination tag, source tag, invoice ID, memo, a
+  named parameter), a partial-payment ban, a freeze switch and approval of
+  large payments by a second account, each for incoming transactions,
+  outgoing ones or both.
 - **A hook, generated.** The policy becomes a loop-free Rust hook. A rule
   that fails rolls the transaction back with the rule's number as the return
   code, so the reason is on the ledger.

@@ -9,8 +9,8 @@
 //! Content-Security-Policy refuses anything the server did not send.
 
 use crate::{
-    agent, chain, compliance, hex_or_text, namespace_bytes, quote_fee, rpc, set_agent, set_hook,
-    submit, wasm, write_private, xrpl, HookOptions, TARGET,
+    agent, chain, compliance, hex_or_text, hook_fee, namespace_bytes, quote_fee, rpc, set_agent,
+    set_hook, submit, wasm, write_private, xrpl, HookOptions, TARGET,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -429,6 +429,15 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             if options.position > 9 {
                 bail!("position is 0 to 9");
             }
+            // With `quote`, only ask the node what installing would cost.
+            if body["quote"] == true {
+                let options = HookOptions {
+                    fee: None,
+                    ..options
+                };
+                let fee = hook_fee(text(body, "rpc")?, &account, wasm, &options)?;
+                return Ok(json!({ "fee": fee, "bytes": wasm.len() }));
+            }
             let (fee, result) = set_hook(text(body, "rpc")?, &account, wasm, &options)?;
             Ok(json!({ "fee": fee, "result": summary(&result) }))
         }
@@ -490,6 +499,10 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                         ),
                         None => None,
                     },
+                    memo: match opt("memo") {
+                        Some(memo) => Some(hex_or_text(memo)?),
+                        None => None,
+                    },
                 },
                 "Invoke" => xrpl::Kind::Invoke {
                     destination,
@@ -514,6 +527,24 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 params: params(&body["params"])?,
             };
             tx.fee_drops = quote_fee(rpc_url, &tx.fee_blob(&account)?)?;
+            // With `quote`, stop here: the node has priced this exact
+            // transaction, hooks on both parties included.
+            if body["quote"] == true {
+                let bytes = |list: &[(Vec<u8>, Vec<u8>)]| -> usize {
+                    list.iter()
+                        .map(|(name, value)| name.len() + value.len())
+                        .sum()
+                };
+                let memo = match &tx.kind {
+                    xrpl::Kind::Payment { memo: Some(m), .. } => m.len(),
+                    _ => 0,
+                };
+                return Ok(json!({
+                    "fee": tx.fee_drops,
+                    "param_bytes": bytes(&tx.params),
+                    "memo_bytes": memo,
+                }));
+            }
             let result = submit(rpc_url, &tx.signed_blob(&account)?)?;
             Ok(json!({ "fee": tx.fee_drops, "result": summary(&result) }))
         }
@@ -617,6 +648,7 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 "source": compliance::source(&policy),
                 "hook_on": policy.hook_on(),
                 "lists": policy.lists().to_json()["lists"],
+                "switches": policy.switches(),
             }))
         }
         "/api/compliance/simulate" => {

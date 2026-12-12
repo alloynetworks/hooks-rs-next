@@ -13,10 +13,17 @@
 //! - volume counter: key `V`, rule tag, 10 zero bytes, then the counterparty
 //!   or 20 zero bytes; value: period (u32), count (u32), total drops (u64),
 //!   all big-endian.
+//! - freeze switch: key `F`, rule tag, 30 zero bytes; value `01` while on.
+//! - approval: key `A`, rule tag, 10 zero bytes, the counterparty; value:
+//!   the approved amount in drops (u64, big-endian). Used up by the payment.
 //!
 //! Lists are maintained with an Invoke sent by the hook's own account with
 //! the parameters `COP` (`01` add, anything else remove), `CLIST` (the list
-//! tag) and `CACC` (the account ID).
+//! tag) and `CACC` (the account ID). A freeze switch is set the same way
+//! with `CFRZ` (`01` on, anything else off) and `CLIST` (the rule's tag).
+//! An approval is an Invoke sent by the rule's approver with `CAPR` (the
+//! rule's tag), `CACC` (the counterparty) and `CAMT` (drops, u64 big-endian;
+//! zero withdraws the approval).
 
 use crate::{hex_or_text, rpc, xrpl};
 use anyhow::{anyhow, bail, Context, Result};
@@ -26,6 +33,7 @@ use std::fmt::Write as _;
 
 const TT_PAYMENT: u32 = 0;
 const TT_INVOKE: u32 = 99;
+const TT_HOOK_SET: u32 = 22;
 const TF_PARTIAL_PAYMENT: u32 = 0x0002_0000;
 const PASSED: &str = "Compliance: all rules passed";
 const NOT_A_PARTY: &str = "Compliance: not a party to this payment";
@@ -33,6 +41,13 @@ const LIST_UPDATED: &str = "Compliance: list updated";
 const LIST_NEEDS: &str = "Compliance: a list update needs CLIST and CACC";
 const LIST_FAILED: &str = "Compliance: could not update the list";
 const VOLUME_FAILED: &str = "Compliance: could not record the volume";
+const FREEZE_UPDATED: &str = "Compliance: freeze switch updated";
+const FREEZE_NEEDS: &str = "Compliance: a freeze update needs CLIST";
+const FREEZE_FAILED: &str = "Compliance: could not update the freeze switch";
+const APPROVAL_RECORDED: &str = "Compliance: approval recorded";
+const NOT_APPROVER: &str = "Compliance: not the approver for this rule";
+const APPROVAL_NEEDS: &str = "Compliance: an approval needs CACC and CAMT";
+const APPROVAL_FAILED: &str = "Compliance: could not record the approval";
 /// The most rules a policy may hold. The node's limits on nesting and on
 /// the instruction count are checked on the compiled hook as well.
 const MAX_RULES: usize = 24;
@@ -60,6 +75,7 @@ enum Field {
     DestinationTag,
     SourceTag,
     InvoiceId,
+    Memo,
     Param(Vec<u8>),
 }
 
@@ -90,6 +106,16 @@ enum Kind {
     RequiredField { field: Field, above: Option<u64> },
     /// Partial payments are refused.
     NoPartial,
+    /// Payments are refused while the rule's switch is on. `frozen` is how
+    /// the policy wants the switch; the switch itself is hook state.
+    Freeze { frozen: bool },
+    /// XAH payments from an amount upwards need an approval, recorded
+    /// beforehand by the approver and used up by the payment.
+    Approval { approver: AccountId, above: u64 },
+    /// Transactions of these types are refused.
+    TypeBlock { blocked: Vec<u32> },
+    /// A payment must not spend one currency to deliver another.
+    NoCross,
 }
 
 #[derive(Clone)]
@@ -123,6 +149,10 @@ pub struct Tx {
     destination_tag: Option<u32>,
     source_tag: Option<u32>,
     invoice_id: Option<String>,
+    /// The data of the first memo, if the transaction carries memos.
+    memo: Option<Vec<u8>>,
+    /// The currency of `SendMax`, if present: 20 zero bytes for XAH.
+    send_max: Option<AccountId>,
     flags: u32,
     params: BTreeMap<Vec<u8>, Vec<u8>>,
 }
@@ -138,6 +168,10 @@ struct Counter {
 pub struct SimState {
     lists: BTreeMap<u8, BTreeSet<AccountId>>,
     counters: BTreeMap<(u8, AccountId), Counter>,
+    /// The freeze rules whose switch is on.
+    frozen: BTreeSet<u8>,
+    /// Open approvals: rule tag and counterparty to drops.
+    approvals: BTreeMap<(u8, AccountId), u64>,
 }
 
 pub struct Outcome {
@@ -403,6 +437,7 @@ impl Policy {
                     "destination_tag" => Field::DestinationTag,
                     "source_tag" => Field::SourceTag,
                     "invoice_id" => Field::InvoiceId,
+                    "memo" => Field::Memo,
                     "param" => {
                         let name = text_of(&r["param"]).context("name the parameter")?;
                         let name = hex_or_text(&name)?;
@@ -417,6 +452,41 @@ impl Policy {
                 Kind::RequiredField { field, above }
             }
             "no_partial" => Kind::NoPartial,
+            "freeze" => Kind::Freeze {
+                frozen: r["frozen"] == true,
+            },
+            "approval" => {
+                let above = text_of(&r["above"])
+                    .map(|t| drops(&t))
+                    .transpose()?
+                    .filter(|d| *d > 0)
+                    .context("set the XAH amount from which an approval is needed")?;
+                Kind::Approval {
+                    approver: address(&r["approver"], "the approver")?,
+                    above,
+                }
+            }
+            "type_block" => {
+                let blocked: Vec<u32> = r["blocked"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|t| type_code(&text_of(t).unwrap_or_default()))
+                    .collect::<Result<_>>()?;
+                if blocked.is_empty() {
+                    bail!("block at least one transaction type");
+                }
+                if blocked.contains(&TT_HOOK_SET) {
+                    bail!(
+                        "SetHook cannot be blocked: the policy could never be changed or removed"
+                    );
+                }
+                if let Some(t) = blocked.iter().find(|t| type_name(**t).starts_with("TYPE_")) {
+                    bail!("unknown transaction type {t}");
+                }
+                Kind::TypeBlock { blocked }
+            }
+            "no_cross" => Kind::NoCross,
             other => bail!("unknown rule kind `{other}`"),
         };
         Ok(Rule {
@@ -438,39 +508,94 @@ impl Policy {
             .any(|r| matches!(r.kind, Kind::TypeLimit { .. }))
     }
 
-    /// The transaction types the hook must fire on. A type limit can only
-    /// refuse a type the hook fires on, so it fires on every type; SetHook
-    /// is left out so that the hook can always be replaced or removed.
-    pub fn hook_on(&self) -> Vec<String> {
+    fn has_freeze(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| matches!(r.kind, Kind::Freeze { .. }))
+    }
+
+    /// The approval rules: tag and approver.
+    fn approvers(&self) -> Vec<(u8, AccountId)> {
+        self.rules
+            .iter()
+            .filter_map(|r| match &r.kind {
+                Kind::Approval { approver, .. } => Some((r.tag, *approver)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The transaction types the hook must fire on, by number. A type limit
+    /// can only refuse a type the hook fires on, so it fires on every type;
+    /// SetHook is left out so that the hook can always be replaced or
+    /// removed. Lists, switches and approvals are kept by Invoke.
+    fn hook_types(&self) -> BTreeSet<u32> {
         if self.has_type_limit() {
-            xrpl::TRANSACTION_TYPES
+            return xrpl::TRANSACTION_TYPES
                 .iter()
-                .filter(|(_, tt)| *tt != 22)
-                .map(|(n, _)| n.to_string())
-                .collect()
-        } else if self.has_lists() {
-            vec!["PAYMENT".into(), "INVOKE".into()]
-        } else {
-            vec!["PAYMENT".into()]
+                .map(|(_, tt)| *tt)
+                .filter(|tt| *tt != TT_HOOK_SET)
+                .collect();
         }
+        let mut types = BTreeSet::from([TT_PAYMENT]);
+        if self.has_lists() || self.has_freeze() || !self.approvers().is_empty() {
+            types.insert(TT_INVOKE);
+        }
+        for r in &self.rules {
+            if let Kind::TypeBlock { blocked } = &r.kind {
+                types.extend(blocked);
+            }
+        }
+        types
+    }
+
+    /// The transaction types the hook must fire on, by name.
+    pub fn hook_on(&self) -> Vec<String> {
+        let types = self.hook_types();
+        // Payment and Invoke first, as people read them.
+        let first = [TT_PAYMENT, TT_INVOKE];
+        first
+            .iter()
+            .filter(|tt| types.contains(tt))
+            .chain(types.iter().filter(|tt| !first.contains(tt)))
+            .map(|tt| type_name(*tt))
+            .collect()
     }
 
     /// Whether the policy's hook runs on a transaction of this type.
     fn fires_on(&self, tt: u32) -> bool {
-        self.hook_on()
-            .iter()
-            .any(|name| type_code(name).ok() == Some(tt))
+        self.hook_types().contains(&tt)
     }
 
-    /// The lists as the policy wants them: tag to addresses.
+    /// The state as the policy wants it: the lists with their addresses and
+    /// the freeze switches that are on.
     pub fn lists(&self) -> SimState {
         let mut state = SimState::default();
         for r in &self.rules {
-            if let Kind::AllowList { entries } | Kind::DenyList { entries } = &r.kind {
-                state.lists.insert(r.tag, entries.iter().copied().collect());
+            match &r.kind {
+                Kind::AllowList { entries } | Kind::DenyList { entries } => {
+                    state.lists.insert(r.tag, entries.iter().copied().collect());
+                }
+                Kind::Freeze { frozen: true } => {
+                    state.frozen.insert(r.tag);
+                }
+                _ => {}
             }
         }
         state
+    }
+
+    /// Every freeze switch as the policy wants it: tag to on or off.
+    pub fn switches(&self) -> Value {
+        let map: serde_json::Map<String, Value> = self
+            .rules
+            .iter()
+            .filter_map(|r| match r.kind {
+                Kind::Freeze { frozen } => Some((r.tag.to_string(), json!(frozen))),
+                _ => None,
+            })
+            .collect();
+        Value::Object(map)
     }
 }
 
@@ -502,6 +627,18 @@ impl Tx {
                 bail!("the invoice ID is 64 hex digits");
             }
         }
+        let memo = match &v["memo"] {
+            Value::String(m) if !m.is_empty() => Some(hex_or_text(m)?),
+            _ => None,
+        };
+        if memo.as_ref().is_some_and(|m| m.len() > 512) {
+            bail!("a memo is at most 512 bytes here");
+        }
+        let send_max = match text_of(&v["send_max_currency"]).as_deref() {
+            None => None,
+            Some("XAH") => Some([0; 20]),
+            Some(code) => Some(xrpl::currency_code(code)?),
+        };
         let mut params = BTreeMap::new();
         for p in v["params"].as_array().into_iter().flatten() {
             let (Some(name), Some(value)) = (text_of(&p["name"]), text_of(&p["value"])) else {
@@ -520,6 +657,8 @@ impl Tx {
             destination_tag: tag("destination_tag")?,
             source_tag: tag("source_tag")?,
             invoice_id,
+            memo,
+            send_max,
             flags: v["flags"].as_u64().unwrap_or(0) as u32,
             params,
         })
@@ -550,6 +689,10 @@ impl Tx {
             "destination_tag": self.destination_tag,
             "source_tag": self.source_tag,
             "invoice_id": self.invoice_id,
+            "memo": self.memo.as_ref().map(|m| format!("0x{}", hex::encode_upper(m))),
+            "send_max_currency": self.send_max.as_ref().map(|c| {
+                if *c == [0; 20] { "XAH".to_string() } else { currency_text(c) }
+            }),
             "flags": self.flags,
             "params": self.params.iter().map(|(name, value)| json!({
                 "name": if printable(name) {
@@ -592,6 +735,20 @@ impl SimState {
                 },
             );
         }
+        for tag in v["frozen"].as_array().into_iter().flatten() {
+            let tag = tag
+                .as_u64()
+                .context("a freeze switch is named by its rule tag")?;
+            state.frozen.insert(tag as u8);
+        }
+        for a in v["approvals"].as_array().into_iter().flatten() {
+            let tag = a["tag"].as_u64().context("an approval needs a tag")? as u8;
+            let amount = text_of(&a["amount"]).unwrap_or_else(|| "0".into());
+            state.approvals.insert(
+                (tag, address(&a["account"], "an approval's account")?),
+                drops(&amount)?,
+            );
+        }
         Ok(state)
     }
 
@@ -621,7 +778,23 @@ impl SimState {
                 })
             })
             .collect();
-        json!({ "lists": lists, "counters": counters })
+        let approvals: Vec<Value> = self
+            .approvals
+            .iter()
+            .map(|((tag, account), amount)| {
+                json!({
+                    "tag": tag,
+                    "account": xrpl::encode_address(account),
+                    "amount": xah_text(*amount),
+                })
+            })
+            .collect();
+        json!({
+            "lists": lists,
+            "counters": counters,
+            "frozen": self.frozen,
+            "approvals": approvals,
+        })
     }
 }
 
@@ -653,12 +826,18 @@ const VOLUME_USED: &str = "volume for the period is used up";
 const ASSET_REFUSED: &str = "asset is not allowed";
 const TYPE_REFUSED: &str = "transaction type is not allowed";
 const PARTIAL_REFUSED: &str = "partial payments are not allowed";
+const FROZEN: &str = "payments are frozen";
+const NEEDS_APPROVAL: &str = "payment needs an approval";
+const ABOVE_APPROVED: &str = "payment is above the approved amount";
+const TYPE_BLOCKED: &str = "transaction type is blocked";
+const CROSS_REFUSED: &str = "cross-currency payments are not allowed";
 
 fn missing(field: &Field) -> &'static str {
     match field {
         Field::DestinationTag => "a destination tag is required",
         Field::SourceTag => "a source tag is required",
         Field::InvoiceId => "an invoice ID is required",
+        Field::Memo => "a memo is required",
         Field::Param(_) => "a required parameter is missing",
     }
 }
@@ -693,8 +872,8 @@ pub fn evaluate(
     };
     let outgoing = tx.account == *me;
 
+    let exact = |name: &[u8], n: usize| tx.params.get(name).filter(|v| v.len() == n);
     if policy.has_lists() && tx.tt == TT_INVOKE && outgoing {
-        let exact = |name: &[u8], n: usize| tx.params.get(name).filter(|v| v.len() == n);
         if let Some(op) = exact(b"COP", 1) {
             let (Some(list), Some(account)) = (exact(b"CLIST", 1), exact(b"CACC", 20)) else {
                 return done(false, 1001, LIST_NEEDS);
@@ -707,6 +886,36 @@ pub fn evaluate(
                 set.remove(&account);
             }
             return done(true, 0, LIST_UPDATED);
+        }
+    }
+    if policy.has_freeze() && tx.tt == TT_INVOKE && outgoing {
+        if let Some(on) = exact(b"CFRZ", 1) {
+            let Some(rule) = exact(b"CLIST", 1) else {
+                return done(false, 1004, FREEZE_NEEDS);
+            };
+            if on[0] == 1 {
+                state.frozen.insert(rule[0]);
+            } else {
+                state.frozen.remove(&rule[0]);
+            }
+            return done(true, 0, FREEZE_UPDATED);
+        }
+    }
+    let approvers = policy.approvers();
+    if !approvers.is_empty() && tx.tt == TT_INVOKE {
+        if let Some(rule) = exact(b"CAPR", 1) {
+            if !approvers.contains(&(rule[0], tx.account)) {
+                return done(false, 1006, NOT_APPROVER);
+            }
+            let (Some(account), Some(amount)) = (exact(b"CACC", 20), exact(b"CAMT", 8)) else {
+                return done(false, 1007, APPROVAL_NEEDS);
+            };
+            let key = (rule[0], account.as_slice().try_into().unwrap());
+            match u64::from_be_bytes(amount.as_slice().try_into().unwrap()) {
+                0 => state.approvals.remove(&key),
+                drops => state.approvals.insert(key, drops),
+            };
+            return done(true, 0, APPROVAL_RECORDED);
         }
     }
 
@@ -731,8 +940,14 @@ pub fn evaluate(
         },
     };
 
+    let currency_of = |a: &Amount| match a {
+        Amount::Xah(_) => [0; 20],
+        Amount::Issued { currency, .. } => *currency,
+    };
+
     let mut rules = Vec::new();
     let mut writes = Vec::new();
+    let mut used = Vec::new();
     let mut first: Option<(i64, String)> = None;
     for rule in &policy.rules {
         let applies = match rule.direction {
@@ -743,7 +958,7 @@ pub fn evaluate(
         let skip = |why: &str| ("skip", why.to_string());
         let pass = |why: &str| ("pass", why.to_string());
         let fail = |why: &str| ("fail", why.to_string());
-        let payment_only = !matches!(rule.kind, Kind::TypeLimit { .. });
+        let payment_only = !matches!(rule.kind, Kind::TypeLimit { .. } | Kind::TypeBlock { .. });
         let (outcome, detail) = if !applies {
             skip(if outgoing {
                 "applies to incoming only"
@@ -836,6 +1051,7 @@ pub fn evaluate(
                         Field::DestinationTag => tx.destination_tag.is_some(),
                         Field::SourceTag => tx.source_tag.is_some(),
                         Field::InvoiceId => tx.invoice_id.is_some(),
+                        Field::Memo => tx.memo.is_some(),
                         Field::Param(name) => tx.params.contains_key(name),
                     };
                     if !due {
@@ -851,6 +1067,40 @@ pub fn evaluate(
                         fail(PARTIAL_REFUSED)
                     } else {
                         pass("not a partial payment")
+                    }
+                }
+                Kind::Freeze { .. } => {
+                    if state.frozen.contains(&rule.tag) {
+                        fail(FROZEN)
+                    } else {
+                        pass("the freeze switch is off")
+                    }
+                }
+                Kind::Approval { above, .. } => match xah_drops {
+                    Some(d) if d >= *above => match state.approvals.get(&(rule.tag, party)) {
+                        None => fail(NEEDS_APPROVAL),
+                        Some(approved) if d > *approved => fail(ABOVE_APPROVED),
+                        Some(_) => {
+                            used.push((rule.tag, party));
+                            pass("the payment was approved")
+                        }
+                    },
+                    Some(_) => skip("amount is below the approval threshold"),
+                    None => skip("not an XAH payment"),
+                },
+                Kind::TypeBlock { blocked } => {
+                    if blocked.contains(&tx.tt) {
+                        fail(TYPE_BLOCKED)
+                    } else {
+                        pass("transaction type is not blocked")
+                    }
+                }
+                Kind::NoCross => {
+                    let delivered = amount.map(currency_of);
+                    if tx.send_max.is_some() && tx.send_max != delivered {
+                        fail(CROSS_REFUSED)
+                    } else {
+                        pass("spends the currency it delivers")
                     }
                 }
             }
@@ -869,6 +1119,9 @@ pub fn evaluate(
         },
         None => {
             state.counters.extend(writes);
+            for key in used {
+                state.approvals.remove(&key);
+            }
             Outcome {
                 accept: true,
                 code: 0,
@@ -965,6 +1218,21 @@ fn describe(rule: &Rule) -> String {
                 .unwrap_or_default()
         ),
         Kind::NoPartial => "no partial payments".to_string(),
+        Kind::Freeze { .. } => "no payments while the freeze switch is on".to_string(),
+        Kind::Approval { approver, above } => format!(
+            "a payment from {} XAH needs an approval by {}",
+            xah_text(*above),
+            xrpl::encode_address(approver)
+        ),
+        Kind::TypeBlock { blocked } => format!(
+            "no transactions of type {}",
+            blocked
+                .iter()
+                .map(|t| type_name(*t))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Kind::NoCross => "no cross-currency payments".to_string(),
     };
     format!("R{} ({direction}): {what}", rule.tag)
 }
@@ -1026,6 +1294,76 @@ pub fn source(policy: &Policy) -> String {
 "#
         );
     }
+    if policy.has_freeze() {
+        let _ = write!(
+            s,
+            r#"
+    // Freeze switches: an Invoke from this account with CFRZ and CLIST.
+    if tt == tt::INVOKE && outgoing {{
+        let mut on = Slot::<1>::uninit();
+        if let Some(on) = otxn::param_exact(b"CFRZ", &mut on) {{
+            let mut rule = Slot::<1>::uninit();
+            let Some(rule) = otxn::param_exact(b"CLIST", &mut rule) else {{
+                rollback(b"{FREEZE_NEEDS}", 1004)
+            }};
+            let mut key = [0u8; 32];
+            key[0] = b'F';
+            key[1] = rule[0];
+            if on[0] == 1 {{
+                if state::set(&key, &[1]).is_err() {{
+                    rollback(b"{FREEZE_FAILED}", 1005)
+                }}
+            }} else {{
+                let _ = state::delete(&key);
+            }}
+            accept(b"{FREEZE_UPDATED}", 0)
+        }}
+    }}
+"#
+        );
+    }
+    let approvers = policy.approvers();
+    if !approvers.is_empty() {
+        let is_approver = approvers
+            .iter()
+            .map(|(tag, approver)| {
+                format!("(rule[0] == {tag} && eq20(sender, &{}))", bytes(approver))
+            })
+            .collect::<Vec<_>>()
+            .join("\n                || ");
+        let _ = write!(
+            s,
+            r#"
+    // Approvals: an Invoke from a rule's approver with CAPR, CACC and CAMT.
+    if tt == tt::INVOKE {{
+        let mut rule = Slot::<1>::uninit();
+        if let Some(rule) = otxn::param_exact(b"CAPR", &mut rule) {{
+            let approver = {is_approver};
+            if !approver {{
+                rollback(b"{NOT_APPROVER}", 1006)
+            }}
+            let mut account = Slot::<20>::uninit();
+            let mut approved = Slot::<8>::uninit();
+            let account = otxn::param_exact(b"CACC", &mut account);
+            let approved = otxn::param_exact(b"CAMT", &mut approved);
+            let (Some(account), Some(approved)) = (account, approved) else {{
+                rollback(b"{APPROVAL_NEEDS}", 1007)
+            }};
+            let mut key = [0u8; 32];
+            key[0] = b'A';
+            key[1] = rule[0];
+            key[12..].copy_from_slice(account);
+            if u64::from_be_bytes(*approved) == 0 {{
+                let _ = state::delete(&key);
+            }} else if state::set(&key, approved).is_err() {{
+                rollback(b"{APPROVAL_FAILED}", 1008)
+            }}
+            accept(b"{APPROVAL_RECORDED}", 0)
+        }}
+    }}
+"#
+        );
+    }
     let _ = write!(
         s,
         r#"
@@ -1060,7 +1398,7 @@ pub fn source(policy: &Policy) -> String {
         let tag = rule.tag;
         let stop =
             |reason: &str| format!("break 'run ({tag}, b\"{}\");", fail_message(tag, reason));
-        let payment_only = !matches!(rule.kind, Kind::TypeLimit { .. });
+        let payment_only = !matches!(rule.kind, Kind::TypeLimit { .. } | Kind::TypeBlock { .. });
         let mut guard = Vec::new();
         if payment_only {
             guard.push("payment");
@@ -1200,6 +1538,11 @@ pub fn source(policy: &Policy) -> String {
                     Field::InvoiceId => {
                         "let mut field = [0u8; 32];\n                let present = matches!(otxn::field(sf::InvoiceID, &mut field), Ok(32));".to_string()
                     }
+                    // The buffer need not hold the memos: any answer other
+                    // than "does not exist" means the field is there.
+                    Field::Memo => {
+                        "let mut field = [0u8; 1];\n                let present = otxn::field(sf::Memos, &mut field) != Err(Error::DOESNT_EXIST);".to_string()
+                    }
                     Field::Param(name) => format!(
                         "let field = buffer!(256);\n                let present = otxn::param(&{}, &mut field[..]).is_ok();",
                         bytes(name)
@@ -1219,6 +1562,50 @@ pub fn source(policy: &Policy) -> String {
                  let _ = otxn::field(sf::Flags, &mut flags);\n            \
                  if u32::from_be_bytes(flags) & {TF_PARTIAL_PAYMENT:#010X} != 0 {{\n                {}\n            }}",
                 stop(PARTIAL_REFUSED)
+            ),
+            Kind::Freeze { .. } => format!(
+                "let mut key = [0u8; 32];\n            key[0] = b'F';\n            key[1] = {tag};\n            \
+                 let mut flag = [0u8; 1];\n            \
+                 if state::get(&key, &mut flag).is_ok() {{\n                {}\n            }}",
+                stop(FROZEN)
+            ),
+            Kind::Approval { above, .. } => format!(
+                "if xah && value >= {above} {{\n                \
+                 let mut key = [0u8; 32];\n                key[0] = b'A';\n                key[1] = {tag};\n                \
+                 key[12..].copy_from_slice(party);\n                \
+                 let mut approved = [0u8; 8];\n                \
+                 if state::get(&key, &mut approved).is_err() {{\n                    {}\n                }}\n                \
+                 if value > u64::from_be_bytes(approved) {{\n                    {}\n                }}\n                \
+                 // An approval covers one payment.\n                \
+                 let _ = state::delete(&key);\n            }}",
+                stop(NEEDS_APPROVAL),
+                stop(ABOVE_APPROVED)
+            ),
+            Kind::TypeBlock { blocked } => {
+                let mask = |base: u32| -> u64 {
+                    blocked
+                        .iter()
+                        .filter(|t| (base..base + 64).contains(*t))
+                        .fold(0, |m, t| m | 1 << (t - base))
+                };
+                format!(
+                    "let blocked = (tt < 64 && ({:#X}u64 >> tt) & 1 == 1)\n                \
+                     || (tt >= 64 && tt < 128 && ({:#X}u64 >> (tt - 64)) & 1 == 1);\n            \
+                     if blocked {{\n                {}\n            }}",
+                    mask(0),
+                    mask(64),
+                    stop(TYPE_BLOCKED)
+                )
+            }
+            // SendMax in the currency of the amount only covers transfer
+            // fees; in any other currency the payment converts.
+            Kind::NoCross => format!(
+                "let spent = buffer!(48);\n            \
+                 let spent_len = otxn::field(sf::SendMax, &mut spent[..]).unwrap_or(0);\n            \
+                 let spent_currency: &AccountId = unsafe {{ &*(spent.as_ptr().add(8) as *const AccountId) }};\n            \
+                 if (spent_len == 8 && !xah)\n                \
+                 || (spent_len == 48 && (xah || !eq20(spent_currency, currency)))\n            {{\n                {}\n            }}",
+                stop(CROSS_REFUSED)
             ),
         };
         let _ = write!(
@@ -1241,6 +1628,10 @@ struct Case {
     target: Option<u8>,
     /// Membership of the counterparty in each list before the transaction.
     setup: Vec<(u8, bool)>,
+    /// The freeze rule whose switch is on for this transaction.
+    frozen: Option<u8>,
+    /// The approval rule whose approval is withheld.
+    unapproved: Option<u8>,
     tx: Tx,
     /// Why the case cannot be sent on a test ledger by this tool.
     local_only: Option<&'static str>,
@@ -1250,6 +1641,28 @@ const ISSUED_ONLY_LOCAL: &str = "issued-currency payments are simulated only";
 const TYPE_ONLY_LOCAL: &str = "this tool cannot send that transaction type";
 const PARTIAL_ONLY_LOCAL: &str = "the ledger refuses a partial XAH payment before hooks run";
 const LARGE_ONLY_LOCAL: &str = "the amount is more than a test account holds";
+const CROSS_ONLY_LOCAL: &str = "cross-currency payments are simulated only";
+const APPROVER_ONLY_LOCAL: &str = "the approver is not one of the two test accounts";
+
+/// An Invoke that maintains the hook's state.
+fn invoke(from: &AccountId, to: Option<&AccountId>, params: &[(&[u8], Vec<u8>)]) -> Tx {
+    Tx {
+        tt: TT_INVOKE,
+        account: *from,
+        destination: to.copied(),
+        amount: None,
+        destination_tag: None,
+        source_tag: None,
+        invoice_id: None,
+        memo: None,
+        send_max: None,
+        flags: 0,
+        params: params
+            .iter()
+            .map(|(name, value)| (name.to_vec(), value.clone()))
+            .collect(),
+    }
+}
 
 /// Test transactions that exercise every rule of the policy, with what the
 /// simulator predicts for each, run in order from empty state. With
@@ -1309,6 +1722,8 @@ pub fn cases(
             destination_tag: None,
             source_tag: None,
             invoice_id: None,
+            memo: None,
+            send_max: None,
             flags: 0,
             params: BTreeMap::new(),
         };
@@ -1318,6 +1733,7 @@ pub fn cases(
                     Field::DestinationTag => tx.destination_tag = Some(1),
                     Field::SourceTag => tx.source_tag = Some(1),
                     Field::InvoiceId => tx.invoice_id = Some(format!("{:064X}", 1)),
+                    Field::Memo => tx.memo = Some(b"test".to_vec()),
                     Field::Param(name) => {
                         tx.params.insert(name.clone(), vec![1]);
                     }
@@ -1340,6 +1756,8 @@ pub fn cases(
             ),
             target: None,
             setup,
+            frozen: None,
+            unapproved: None,
             local_only: match asset {
                 Asset::Xah => None,
                 _ => Some(ISSUED_ONLY_LOCAL),
@@ -1456,6 +1874,7 @@ pub fn cases(
                 if let Some(tt) = pick {
                     case.tx.tt = tt;
                     case.tx.amount = None;
+                    case.tx.memo = None;
                     if tt != TT_INVOKE {
                         case.tx.destination = None;
                         case.local_only = Some(TYPE_ONLY_LOCAL);
@@ -1470,6 +1889,7 @@ pub fn cases(
                     Field::DestinationTag => case.tx.destination_tag = None,
                     Field::SourceTag => case.tx.source_tag = None,
                     Field::InvoiceId => case.tx.invoice_id = None,
+                    Field::Memo => case.tx.memo = None,
                     Field::Param(name) => {
                         case.tx.params.remove(name);
                     }
@@ -1487,9 +1907,85 @@ pub fn cases(
                 case.local_only = Some(PARTIAL_ONLY_LOCAL);
                 push(case, "partial payment");
             }
+            Kind::Freeze { .. } => {
+                case.frozen = Some(tag);
+                push(case, "payment while the freeze switch is on");
+            }
+            Kind::Approval { above, .. } => {
+                if let Some(Amount::Xah(d)) = case.tx.amount.clone() {
+                    {
+                        let value = d.max(*above);
+                        let local = case.local_only.or(if value > 100_000_000 {
+                            Some(LARGE_ONLY_LOCAL)
+                        } else {
+                            None
+                        });
+                        let mut approved = baseline(out);
+                        approved.target = Some(tag);
+                        approved.tx.amount = Some(Amount::Xah(value));
+                        approved.local_only = local;
+                        case.tx.amount = Some(Amount::Xah(value));
+                        case.local_only = local;
+                        case.unapproved = Some(tag);
+                        push(case, "payment without an approval");
+                        push(approved, "approved payment");
+                    }
+                }
+            }
+            Kind::TypeBlock { blocked } => {
+                if blocked.contains(&TT_INVOKE) {
+                    case.tx.tt = TT_INVOKE;
+                    case.tx.amount = None;
+                    case.tx.memo = None;
+                    case.local_only = None;
+                } else if !blocked.contains(&TT_PAYMENT) {
+                    case.tx.tt = blocked[0];
+                    case.tx.amount = None;
+                    case.tx.memo = None;
+                    case.tx.destination = None;
+                    case.local_only = Some(TYPE_ONLY_LOCAL);
+                }
+                let name = type_name(case.tx.tt);
+                push(case, &format!("a transaction of type {name}"));
+            }
+            Kind::NoCross => {
+                case.tx.send_max = Some(match case.tx.amount {
+                    Some(Amount::Xah(_)) => xrpl::currency_code("ZZZ").unwrap(),
+                    _ => [0; 20],
+                });
+                case.local_only = Some(CROSS_ONLY_LOCAL);
+                push(case, "payment that converts between currencies");
+            }
             Kind::VolumeLimit { .. } => {}
         }
     }
+
+    // The approvals a transaction needs, as (rule, approver, drops).
+    let due = |tx: &Tx| -> Vec<(u8, AccountId, u64)> {
+        let out = tx.account == *me;
+        let (TT_PAYMENT, Some(Amount::Xah(d))) = (tx.tt, &tx.amount) else {
+            return Vec::new();
+        };
+        policy
+            .rules
+            .iter()
+            .filter(|r| applies(r, out))
+            .filter_map(|r| match &r.kind {
+                Kind::Approval { approver, above } if d >= above => Some((r.tag, *approver, *d)),
+                _ => None,
+            })
+            .collect()
+    };
+    // An approval can be sent on a ledger only by an account with a key.
+    let finish = |case: &mut Case| {
+        let stranger = due(&case.tx).iter().any(|(tag, approver, _)| {
+            case.unapproved != Some(*tag) && approver != me && approver != counterparty
+        });
+        if stranger && case.local_only.is_none() {
+            case.local_only = Some(APPROVER_ONLY_LOCAL);
+        }
+    };
+    list.iter_mut().for_each(finish);
     if ledger_only {
         list.retain(|c| c.local_only.is_none());
     }
@@ -1500,20 +1996,92 @@ pub fn cases(
     let mut notes: Vec<String> = Vec::new();
     let mut out = Vec::new();
     let run = |case: Case, state: &mut SimState, out: &mut Vec<Value>| -> Outcome {
+        // What must be on the ledger before the transaction, as the
+        // maintenance transactions that put it there.
+        let mut setup: Vec<(String, Tx)> = Vec::new();
         for (tag, present) in &case.setup {
-            let set = state.lists.entry(*tag).or_default();
-            if *present {
-                set.insert(*counterparty);
-            } else {
-                set.remove(counterparty);
+            let listed = state
+                .lists
+                .get(tag)
+                .is_some_and(|l| l.contains(counterparty));
+            if listed != *present {
+                setup.push((
+                    format!(
+                        "list R{tag}: counterparty {}",
+                        if *present { "added" } else { "removed" }
+                    ),
+                    invoke(
+                        me,
+                        None,
+                        &[
+                            (b"COP", vec![*present as u8]),
+                            (b"CLIST", vec![*tag]),
+                            (b"CACC", counterparty.to_vec()),
+                        ],
+                    ),
+                ));
             }
+        }
+        for rule in &policy.rules {
+            if !matches!(rule.kind, Kind::Freeze { .. }) {
+                continue;
+            }
+            let on = case.frozen == Some(rule.tag);
+            if state.frozen.contains(&rule.tag) != on {
+                setup.push((
+                    format!(
+                        "freeze R{}: switched {}",
+                        rule.tag,
+                        if on { "on" } else { "off" }
+                    ),
+                    invoke(
+                        me,
+                        None,
+                        &[(b"CFRZ", vec![on as u8]), (b"CLIST", vec![rule.tag])],
+                    ),
+                ));
+            }
+        }
+        let party = if case.tx.account == *me {
+            case.tx.destination.unwrap_or(*counterparty)
+        } else {
+            case.tx.account
+        };
+        for (tag, approver, drops) in due(&case.tx) {
+            let open = state.approvals.get(&(tag, party)).copied();
+            let want = if case.unapproved == Some(tag) {
+                None
+            } else {
+                Some(drops)
+            };
+            if open == want {
+                continue;
+            }
+            setup.push((
+                match want {
+                    Some(d) => format!("approval R{tag}: {} XAH approved", xah_text(d)),
+                    None => format!("approval R{tag}: withdrawn"),
+                },
+                invoke(
+                    &approver,
+                    Some(me),
+                    &[
+                        (b"CAPR", vec![tag]),
+                        (b"CACC", party.to_vec()),
+                        (b"CAMT", want.unwrap_or(0).to_be_bytes().to_vec()),
+                    ],
+                ),
+            ));
+        }
+        for (_, tx) in &setup {
+            evaluate(policy, me, tx, state, time);
         }
         let outcome = evaluate(policy, me, &case.tx, state, time);
         out.push(json!({
             "label": case.label,
             "target": case.target,
-            "setup": case.setup.iter().map(|(tag, present)| json!({
-                "list": tag, "present": present,
+            "setup": setup.iter().map(|(label, tx)| json!({
+                "label": label, "tx": tx.to_json(),
             })).collect::<Vec<_>>(),
             "tx": case.tx.to_json(),
             "local_only": case.local_only,
@@ -1548,16 +2116,18 @@ pub fn cases(
             );
             let used = counter_now(&state, &key, (time / period) as u32).count;
             let needed = max.saturating_sub(used) as usize + 1;
-            let base = baseline(is_out);
+            let mut base = baseline(is_out);
+            finish(&mut base);
             if needed > 10 {
                 notes.push(format!(
                     "R{tag}: reaching the count limit takes {needed} payments, too many for a test run"
                 ));
-            } else if ledger_only && base.local_only.is_some() {
-                notes.push(format!("R{tag}: {ISSUED_ONLY_LOCAL}"));
+            } else if let (true, Some(why)) = (ledger_only, base.local_only) {
+                notes.push(format!("R{tag}: {why}"));
             } else {
                 for n in 1..=needed {
                     let mut case = baseline(is_out);
+                    finish(&mut case);
                     case.target = Some(tag);
                     case.label = format!("R{tag}: payment {n} of {needed} towards the count limit");
                     if failed(&run(case, &mut state, &mut out)) {
@@ -1590,8 +2160,9 @@ pub fn cases(
             if value > 100_000_000 {
                 case.local_only = Some(LARGE_ONLY_LOCAL);
             }
-            if ledger_only && case.local_only.is_some() {
-                notes.push(format!("R{tag}: {LARGE_ONLY_LOCAL}"));
+            finish(&mut case);
+            if let (true, Some(why)) = (ledger_only, case.local_only) {
+                notes.push(format!("R{tag}: {why}"));
             } else {
                 run(case, &mut state, &mut out);
             }
@@ -1661,6 +2232,15 @@ pub fn replay(rpc_url: &str, hash: &str) -> Result<Value> {
         "destination_tag": tx["DestinationTag"],
         "source_tag": tx["SourceTag"],
         "invoice_id": tx["InvoiceID"],
+        "memo": tx["Memos"].as_array().map(|memos| {
+            // Present even when the first memo has no data.
+            format!("0x{}", memos.first().and_then(|m| m["Memo"]["MemoData"].as_str()).unwrap_or("00"))
+        }),
+        "send_max_currency": match &tx["SendMax"] {
+            Value::String(_) => json!("XAH"),
+            Value::Object(o) => o["currency"].clone(),
+            _ => Value::Null,
+        },
         "flags": tx["Flags"],
         "params": params,
     });
@@ -1702,6 +2282,15 @@ pub fn ledger_state(rpc_url: &str, account: &str, namespace: &[u8; 32]) -> Resul
             b'L' => {
                 state.lists.entry(key[1]).or_default().insert(account);
             }
+            b'F' => {
+                state.frozen.insert(key[1]);
+            }
+            b'A' if data.len() == 8 => {
+                state.approvals.insert(
+                    (key[1], account),
+                    u64::from_be_bytes(data[..].try_into().unwrap()),
+                );
+            }
             b'V' if data.len() == 16 => {
                 state.counters.insert(
                     (key[1], account),
@@ -1724,16 +2313,20 @@ const BASE_FEE: u64 = 10;
 /// Bytes of hook parameters in a list update: the names `COP`, `CLIST` and
 /// `CACC` with values of 1, 1 and 20 bytes.
 const LIST_UPDATE_PARAM_BYTES: u64 = 3 + 1 + 5 + 1 + 4 + 20;
+/// The same for a freeze switch (`CFRZ`, `CLIST`) and for an approval
+/// (`CAPR`, `CACC`, `CAMT`).
+const FREEZE_PARAM_BYTES: u64 = 4 + 1 + 5 + 1;
+const APPROVAL_PARAM_BYTES: u64 = 4 + 1 + 4 + 20 + 4 + 8;
 
 /// What a transaction pays in fees once the policy's hook is on its sender
 /// or its destination.
 ///
 /// The ledger charges the base fee, one drop per byte of hook parameter
-/// names and values, and for every hook that fires the worst-case
-/// instruction count recorded when that hook was installed, however much of
-/// the hook actually runs. `worst_case` is that count for the policy's
-/// compiled hook. Hooks on the other party, memos and extra signatures add
-/// to this, and so does a ledger under load.
+/// names and values and of memo data, and for every hook that fires the
+/// worst-case instruction count recorded when that hook was installed,
+/// however much of the hook actually runs. `worst_case` is that count for
+/// the policy's compiled hook. Hooks on the other party and extra
+/// signatures add to this, and so does a ledger under load.
 pub fn fee(policy: &Policy, tx: &Tx, worst_case: u64) -> Value {
     let fires = policy.fires_on(tx.tt);
     let hook = if fires { worst_case } else { 0 };
@@ -1742,11 +2335,13 @@ pub fn fee(policy: &Policy, tx: &Tx, worst_case: u64) -> Value {
         .iter()
         .map(|(k, v)| (k.len() + v.len()) as u64)
         .sum();
+    let memo = tx.memo.as_ref().map_or(0, |m| m.len() as u64);
     json!({
         "base": BASE_FEE,
         "hook": hook,
         "params": params,
-        "total": BASE_FEE + hook + params,
+        "memo": memo,
+        "total": BASE_FEE + hook + params + memo,
         "fires": fires,
     })
 }
@@ -1761,6 +2356,11 @@ pub fn fees(policy: &Policy, worst_case: u64, txs: &[Tx]) -> Value {
         "list_update": policy
             .has_lists()
             .then_some(BASE_FEE + worst_case + LIST_UPDATE_PARAM_BYTES),
+        "freeze_update": policy
+            .has_freeze()
+            .then_some(BASE_FEE + worst_case + FREEZE_PARAM_BYTES),
+        "approval": (!policy.approvers().is_empty())
+            .then_some(BASE_FEE + worst_case + APPROVAL_PARAM_BYTES),
     })
 }
 
@@ -1782,6 +2382,14 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(fee(&lists, &with_param, 1126)["total"], 1140);
+        // A payment with a 10-byte memo and no hook paid 20 drops, one with
+        // 100 bytes 110.
+        let with_memo = Tx::parse(&json!({
+            "type": "Payment", "account": OTHER, "destination": ME, "amount": "1",
+            "memo": "abcdefghij",
+        }))
+        .unwrap();
+        assert_eq!(fee(&lists, &with_memo, 0)["total"], 20);
         let all = fees(&lists, 1126, &[]);
         assert_eq!(all["payment"], 1136);
         assert_eq!(all["list_update"], 1170);
@@ -1882,22 +2490,168 @@ mod tests {
             { "tag": 4, "kind": "volume_limit", "direction": "in", "period": "day", "max_count": "3" },
             { "tag": 5, "kind": "type_limit", "direction": "in", "allowed": ["Payment"] },
             { "tag": 6, "kind": "no_partial", "direction": "in" },
+            { "tag": 7, "kind": "freeze", "direction": "both" },
+            { "tag": 8, "kind": "approval", "direction": "in", "above": "20", "approver": OTHER },
+            { "tag": 9, "kind": "no_cross", "direction": "in" },
+            { "tag": 10, "kind": "required_field", "direction": "in", "field": "memo" },
         ]));
         let me = xrpl::decode_address(ME).unwrap();
         let other = xrpl::decode_address(OTHER).unwrap();
         let run = cases(&p, &me, &other, 0, false);
+        let labels: Vec<&str> = run["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["label"].as_str().unwrap())
+            .collect();
+        for wanted in [
+            "R7: payment while the freeze switch is on",
+            "R8: payment without an approval",
+            "R8: approved payment",
+            "R9: payment that converts between currencies",
+            "R10: payment without the required field",
+        ] {
+            assert!(labels.contains(&wanted), "{wanted}");
+        }
         for case in run["cases"].as_array().unwrap() {
             let expected = &case["expected"];
             match case["target"].as_u64() {
                 None => assert_eq!(expected["verdict"], "accept", "{}", case["label"]),
                 Some(tag) => {
                     let label = case["label"].as_str().unwrap();
-                    if !label.contains("towards the count limit") {
+                    if label.ends_with("approved payment") {
+                        assert_eq!(expected["verdict"], "accept", "{label}");
+                        assert_eq!(case["setup"][0]["tx"]["type"], "INVOKE", "{label}");
+                    } else if !label.contains("towards the count limit") {
                         assert_eq!(expected["code"], tag, "{label}");
                     }
                 }
             }
         }
         assert!(source(&p).contains("break 'run (6, b\"R6: partial payments are not allowed\");"));
+    }
+
+    fn invoke_tx(from: &str, to: Option<&str>, params: Value) -> Tx {
+        Tx::parse(
+            &json!({ "type": "Invoke", "account": from, "destination": to, "params": params }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_freeze_switch_stops_payments() {
+        let p = policy(json!([{ "tag": 4, "kind": "freeze", "direction": "both" }]));
+        let me = xrpl::decode_address(ME).unwrap();
+        let mut state = p.lists();
+        assert!(evaluate(&p, &me, &pay(OTHER, ME, "1"), &mut state, 0).accept);
+        let switch = |on: &str| {
+            invoke_tx(
+                ME,
+                None,
+                json!([{ "name": "CFRZ", "value": on }, { "name": "CLIST", "value": "0x04" }]),
+            )
+        };
+        // Only the account itself moves the switch.
+        let stranger = invoke_tx(
+            OTHER,
+            Some(ME),
+            json!([{ "name": "CFRZ", "value": "0x01" }, { "name": "CLIST", "value": "0x04" }]),
+        );
+        assert_eq!(evaluate(&p, &me, &stranger, &mut state, 0).message, PASSED);
+        assert!(evaluate(&p, &me, &pay(OTHER, ME, "1"), &mut state, 0).accept);
+        assert_eq!(
+            evaluate(&p, &me, &switch("0x01"), &mut state, 0).message,
+            FREEZE_UPDATED
+        );
+        let o = evaluate(&p, &me, &pay(ME, OTHER, "1"), &mut state, 0);
+        assert_eq!((o.code, o.message.as_str()), (4, "R4: payments are frozen"));
+        assert!(evaluate(&p, &me, &switch("0x00"), &mut state, 0).accept);
+        assert!(evaluate(&p, &me, &pay(ME, OTHER, "1"), &mut state, 0).accept);
+        // A policy written as frozen starts frozen.
+        let frozen = policy(json!([{ "tag": 4, "kind": "freeze", "frozen": true }]));
+        assert!(!evaluate(&frozen, &me, &pay(OTHER, ME, "1"), &mut frozen.lists(), 0).accept);
+        assert_eq!(frozen.switches(), json!({ "4": true }));
+        assert_eq!(frozen.hook_on(), ["PAYMENT", "INVOKE"]);
+    }
+
+    #[test]
+    fn an_approval_covers_one_payment() {
+        const APPROVER: &str = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe";
+        let p = policy(json!([
+            { "tag": 5, "kind": "approval", "direction": "out", "above": "50", "approver": APPROVER },
+        ]));
+        let me = xrpl::decode_address(ME).unwrap();
+        let other = xrpl::decode_address(OTHER).unwrap();
+        let mut state = SimState::default();
+        assert!(evaluate(&p, &me, &pay(ME, OTHER, "49.999999"), &mut state, 0).accept);
+        let o = evaluate(&p, &me, &pay(ME, OTHER, "50"), &mut state, 0);
+        assert_eq!(o.message, "R5: payment needs an approval");
+        let approve = |from: &str, drops: u64| {
+            invoke_tx(
+                from,
+                Some(ME),
+                json!([
+                    { "name": "CAPR", "value": "0x05" },
+                    { "name": "CACC", "value": format!("0x{}", hex::encode(other)) },
+                    { "name": "CAMT", "value": format!("0x{drops:016X}") },
+                ]),
+            )
+        };
+        let o = evaluate(&p, &me, &approve(OTHER, 60_000_000), &mut state, 0);
+        assert_eq!((o.accept, o.code), (false, 1006));
+        assert_eq!(
+            evaluate(&p, &me, &approve(APPROVER, 60_000_000), &mut state, 0).message,
+            APPROVAL_RECORDED
+        );
+        let o = evaluate(&p, &me, &pay(ME, OTHER, "61"), &mut state, 0);
+        assert_eq!(o.message, "R5: payment is above the approved amount");
+        assert!(evaluate(&p, &me, &pay(ME, OTHER, "60"), &mut state, 0).accept);
+        assert!(!evaluate(&p, &me, &pay(ME, OTHER, "60"), &mut state, 0).accept);
+        // An approval of zero withdraws one that is open.
+        evaluate(&p, &me, &approve(APPROVER, 60_000_000), &mut state, 0);
+        evaluate(&p, &me, &approve(APPROVER, 0), &mut state, 0);
+        assert!(!evaluate(&p, &me, &pay(ME, OTHER, "60"), &mut state, 0).accept);
+    }
+
+    #[test]
+    fn blocked_types_and_conversions() {
+        let p = policy(json!([
+            { "tag": 1, "kind": "type_block", "direction": "out", "blocked": ["AccountDelete", "EscrowCreate"] },
+            { "tag": 2, "kind": "no_cross", "direction": "both" },
+        ]));
+        assert_eq!(p.hook_on(), ["PAYMENT", "ESCROW_CREATE", "ACCOUNT_DELETE"]);
+        let me = xrpl::decode_address(ME).unwrap();
+        let mut state = SimState::default();
+        let delete =
+            Tx::parse(&json!({ "type": "AccountDelete", "account": ME, "destination": OTHER }))
+                .unwrap();
+        let o = evaluate(&p, &me, &delete, &mut state, 0);
+        assert_eq!(o.message, "R1: transaction type is blocked");
+        assert_eq!(fee(&p, &delete, 500)["total"], 510);
+        let offer = Tx::parse(&json!({ "type": "OfferCreate", "account": ME })).unwrap();
+        assert_eq!(fee(&p, &offer, 500)["fires"], false);
+        let blocked = |types: Value| {
+            Policy::parse(
+                &json!({ "rules": [{ "tag": 1, "kind": "type_block", "blocked": types }] }),
+            )
+        };
+        assert!(blocked(json!(["SetHook"])).is_err());
+        assert!(blocked(json!([])).is_err());
+
+        let converts = |amount_currency: Option<&str>, spends: Option<&str>| {
+            let tx = Tx::parse(&json!({
+                "type": "Payment", "account": OTHER, "destination": ME, "amount": "5",
+                "currency": amount_currency, "issuer": amount_currency.map(|_| OTHER),
+                "send_max_currency": spends,
+            }))
+            .unwrap();
+            !evaluate(&p, &me, &tx, &mut SimState::default(), 0).accept
+        };
+        assert!(!converts(None, None));
+        assert!(converts(None, Some("USD")));
+        assert!(converts(Some("USD"), Some("XAH")));
+        assert!(converts(Some("USD"), Some("EUR")));
+        // SendMax in the delivered currency only covers a transfer fee.
+        assert!(!converts(Some("USD"), Some("USD")));
     }
 }

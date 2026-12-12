@@ -60,6 +60,13 @@
   .brand em { font-style: normal; color: var(--copper); }
   .brand small { font: 500 11px var(--sans); color: var(--dim); letter-spacing: 0; margin-left: 4px; }
   header .grow { flex: 1; }
+
+  /* The two pages of the tool, as a switch next to the name. */
+  .pages { display: flex; border: 1px solid var(--dim); border-radius: 8px; overflow: hidden; }
+  .pages a { padding: 6px 16px; font: 600 13px var(--sans); color: var(--text); text-decoration: none; white-space: nowrap; }
+  .pages a + a { border-left: 1px solid var(--dim); }
+  .pages a:hover { background: color-mix(in srgb, var(--copper) 18%, transparent); }
+  .pages a.on { background: var(--copper); color: var(--copper-ink); }
   header .net { display: flex; align-items: center; gap: 8px; }
   #rpc { width: 230px; font: 12px var(--mono); }
   #network { white-space: nowrap; }
@@ -124,6 +131,9 @@
   .view.on { display: flex; }
 
   .foot { padding: 10px 12px; border-top: 1px solid var(--line); }
+  .foot .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+  .foot .quote { margin: 8px 0 0; } .foot .quote:empty { display: none; }
+  .foot .quote b { color: var(--text); } .foot .quote.err { color: var(--err); }
   /* forms */
   .field { margin-bottom: 12px; }
   .field > .label { display: block; margin-bottom: 5px; }
@@ -224,8 +234,8 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10a5 5 0 0 0 10 0v-1" stroke="var(--copper)"/><path d="M15 9l3 3 3-3" stroke="var(--patina)"/></svg>
     hooks<em>.rs</em><small>workbench for Xahau hooks in Rust</small>
   </div>
+  <nav class="pages" aria-label="Pages"><a href="/" class="on" aria-current="page">Workbench</a><a href="/compliance">Compliance builder</a></nav>
   <span class="grow"></span>
-  <a class="ext" href="/compliance" style="font-size:12px">Compliance builder</a>
   <div class="net"><label class="label" for="rpc">Node</label><input id="rpc" type="text" spellcheck="false"><span class="pill" id="network" title="The network this node belongs to">…</span></div>
   <p id="mainnet" role="alert" style="flex-basis:100%" hidden>This node is Xahau mainnet. Transactions here spend real XAH, and this workbench keeps account keys unencrypted on this machine. It is meant for the testnet.</p>
 </header>
@@ -283,7 +293,7 @@
         <button class="btn ghost small" id="add-grant">+ Grant</button>
       </div>
       <div class="field"><label class="label" for="d-fee">Fee in drops</label><div class="line"><input id="d-fee" type="number" min="0" placeholder="ask the node"></div></div>
-    </div><div class="foot"><button class="btn primary" id="set-hook">Install hook</button></div></div>
+    </div><div class="foot"><div class="acts"><button class="btn primary" id="set-hook">Install hook</button><button class="btn" id="quote-hook">Estimate fee</button></div><p class="hint quote" id="d-quote" aria-live="polite"></p></div></div>
 
     <div class="view" id="v-test"><div class="scroll">
       <div class="two">
@@ -304,7 +314,7 @@
         <div id="t-params"></div>
         <button class="btn ghost small" data-add="t-params">+ Parameter</button>
       </div>
-    </div><div class="foot"><button class="btn primary" id="run-test">Send transaction</button></div></div>
+    </div><div class="foot"><div class="acts"><button class="btn primary" id="run-test">Send transaction</button><button class="btn" id="quote-test">Estimate fee</button></div><p class="hint quote" id="t-quote" aria-live="polite"></p></div></div>
 
     <div class="view" id="v-state"><div class="scroll">
       <div class="field"><label class="label" for="st-account">Account</label><div class="line"><select id="st-account" class="account-select"></select></div></div>
@@ -409,6 +419,9 @@ function status(text, cls) {
   toastTimer = setTimeout(() => t.hidden = true, cls === "err" ? 9000 : cls === "busy" ? 60000 : 3500);
 }
 /* Runs a button's work with the button showing a spinner until it is done. */
+/* Fees: what the last build costs to install and adds to a transaction. */
+let lastCost = null;
+const dropsText = (n) => `${Number(n).toLocaleString()} drops`;
 async function working(button, work) {
   if (button.classList.contains("working")) return;
   button.classList.add("working"); button.setAttribute("aria-busy", "true");
@@ -712,10 +725,16 @@ async function compile() {
       lastWasm = r.wasm; builtFile = file; builtSource = source;
       log("buildlog", `compiled: ${r.size} bytes (${r.raw_size} before stripping)`, "ok");
       log("buildlog", "imports: " + r.imports.join(" "), "dim");
+      // What the ledger charges: about 500 drops per byte to install, and
+      // on every transaction the hook fires on, its worst-case instruction
+      // count in drops, paid by the transaction's sender.
+      lastCost = { install: r.size * 500 + 10, run: r.worst_case };
+      log("buildlog", `fees: about ${xah(lastCost.install)} to install on the testnet (500 drops per byte); every transaction it fires on costs its sender ${r.worst_case.toLocaleString()} drops more (the worst-case budget), accepted or rejected. "Estimate fee" under Deploy and Test asks the node for the exact figure.`, "dim");
       meters.append(
         el("span", { className: "pill " + (r.warnings.length ? "warn" : "ok"), textContent: r.warnings.length ? r.warnings.length + " warning" + (r.warnings.length > 1 ? "s" : "") : "checks passed" }),
         ...[`${r.size.toLocaleString()} bytes`, `${r.functions} fn`, `${r.loops} loops`].map((t) => el("span", { textContent: t })),
-        meter("nesting", r.depth, r.limits.depth), meter("budget", r.worst_case, r.limits.worst_case));
+        meter("nesting", r.depth, r.limits.depth), meter("budget", r.worst_case, r.limits.worst_case),
+        el("span", { className: "cost", title: "Estimated fees. Installing: about 500 drops per byte on the testnet. Per transaction: the hook's worst-case budget in drops, added to the fee of every transaction it fires on and paid by that transaction's sender.", textContent: `fees: install ≈ ${xah(lastCost.install)} · +${r.worst_case.toLocaleString()} drops per transaction` }));
       // The checker works on the compiled module, so its warnings have no
       // line of their own: they are pinned to the hook function.
       const at = source.split("\n").findIndex((l) => /fn\s+hook\s*\(/.test(l)) + 1 || 1;
@@ -894,23 +913,56 @@ function track(r, title, involved) {
   follow(card, r.result.hash, involved);
 }
 $("set-hook").onclick = (e) => working(e.currentTarget, install);
-async function install() {
+/* The SetHook as the Deploy tab describes it. Compiles first if the open tab changed. */
+async function deployBody() {
   const address = $("d-account").value;
   const hook_on = [...document.querySelectorAll("#types input:checked")].map((c) => c.value);
+  if (!address) throw new Error("create an account first (Accounts tab)");
+  const grants = [...$("d-grants").querySelectorAll(".grant")].map((g) => ({ hash: g.children[0].value.trim(), account: g.children[1].value.trim() })).filter((g) => g.hash || g.account);
+  const fee = $("d-fee").value ? Number($("d-fee").value) : null;
+  const position = Number($("d-position").value) || 0;
+  // Always install what is in the open tab, as it is now.
+  if (!fresh()) { await compile(); if (!fresh()) throw new Error(`${files[active].name}.rs did not compile`); }
+  if (!hook_on.length) throw new Error("choose at least one transaction type under Fires on");
+  return { rpc: rpc(), wasm: lastWasm, address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee };
+}
+async function install() {
   try {
-    if (!address) throw new Error("create an account first (Accounts tab)");
-    const grants = [...$("d-grants").querySelectorAll(".grant")].map((g) => ({ hash: g.children[0].value.trim(), account: g.children[1].value.trim() })).filter((g) => g.hash || g.account);
-    const fee = $("d-fee").value ? Number($("d-fee").value) : null;
-    const position = Number($("d-position").value) || 0;
-    // Always install what is in the open tab, as it is now.
-    if (!fresh()) { await compile(); if (!fresh()) throw new Error(`${files[active].name}.rs did not compile; nothing installed`); }
-    if (!hook_on.length) throw new Error("choose at least one transaction type under Fires on");
-    if (!await proceed(`Installs ${files[active].name}.rs on ${nameOf(address)}.`)) return;
+    const body = await deployBody();
+    if (!await proceed(`Installs ${files[active].name}.rs on ${nameOf(body.address)}.`)) return;
     status("Installing hook", "busy");
-    const r = await api("deploy", { rpc: rpc(), wasm: lastWasm, address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee });
-    track(r, `SetHook · ${builtFile}.rs on ${nameOf(address)} at ${position}`, [address]);
+    const r = await api("deploy", body);
+    track(r, `SetHook · ${builtFile}.rs on ${nameOf(body.address)} at ${body.position}`, [body.address]);
   } catch (e) { status(e.message, "err"); }
 }
+
+/* ---------- fee estimates ---------- */
+// The node prices the exact transaction, so the figure includes the hooks on
+// every account the transaction touches. Nothing is signed or sent.
+async function quote(button, box, work) {
+  box.className = "hint quote"; box.textContent = "Asking the node…";
+  try { const out = await working(button, work); if (out) { box.replaceChildren(...out); status("Fee estimated; nothing was sent", "ok"); } }
+  catch (e) { box.textContent = e.message; box.classList.add("err"); status(e.message, "err"); }
+}
+$("quote-hook").onclick = (e) => quote(e.currentTarget, $("d-quote"), async () => {
+  const q = await api("deploy", Object.assign(await deployBody(), { quote: true, fee: null }));
+  return [el("b", { textContent: `${dropsText(q.fee)} (${xah(q.fee)})` }),
+    ` to install ${builtFile}.rs, ${q.bytes.toLocaleString()} bytes, on ${nameOf($("d-account").value)}: the node's price for this SetHook. `
+    + (lastCost ? `Once installed, every transaction it fires on costs its sender ${dropsText(lastCost.run)} more.` : "")];
+});
+$("quote-test").onclick = (e) => quote(e.currentTarget, $("t-quote"), async () => {
+  const t = await testBody();
+  const q = await api("transaction", Object.assign(t.body, { quote: true }));
+  const base = 10, extra = q.param_bytes + q.memo_bytes, hooks = q.fee - base - extra;
+  const parts = [`${base} base`];
+  if (q.param_bytes) parts.push(`${q.param_bytes} for hook parameters`);
+  if (hooks > 0) parts.push(`${hooks.toLocaleString()} for the hooks that fire on it`);
+  return [el("b", { textContent: `${dropsText(q.fee)} (${xah(q.fee)})` }),
+    ` for this ${t.type}, paid by ${nameOf(t.address)} whether a hook accepts or rejects it: ${parts.join(" + ")}.`
+    + (hooks > 0 ? "" : " No hook fires on it.")];
+});
+for (const [view, box] of [["v-deploy", "d-quote"], ["v-test", "t-quote"]])
+  for (const event of ["input", "change"]) $(view).addEventListener(event, () => { $(box).textContent = ""; });
 function testForm() {
   const type = $("t-type").value, issued = $("t-asset").value === "issued" || type === "TrustSet";
   $("t-destination-row").hidden = type === "TrustSet";
@@ -922,21 +974,26 @@ function testForm() {
   $("t-amount-label").textContent = type === "TrustSet" ? "Limit" : "Amount";
 }
 $("t-type").onchange = testForm; $("t-asset").onchange = testForm;
-async function sendTest() {
+/* The transaction as the Test tab describes it. */
+async function testBody() {
   const type = $("t-type").value, address = $("t-account").value;
   const destination = type === "TrustSet" ? "" : $("t-destination").value.trim();
   const issued = !$("t-issued").hidden;
+  if (!address) throw new Error("create an account first (Accounts tab)");
+  const amount = $("t-amount").value.trim();
+  const body = { rpc: rpc(), type, address, destination, params: await readParams("t-params") };
+  if (type !== "Invoke") {
+    if (issued) Object.assign(body, { amount, currency: $("t-currency").value.trim(), issuer: $("t-issuer").value.trim() });
+    else body.drops = Math.round(Number(amount) * 1e6);
+  }
+  if (type === "Payment") Object.assign(body, { source_tag: $("t-tag").value.trim(), invoice_id: $("t-invoice").value.trim() });
+  if (type === "Invoke") body.blob = $("t-blob").value.trim();
+  const what = type === "Invoke" ? "" : ` ${amount} ${issued ? $("t-currency").value.trim() : "XAH"}`;
+  return { body, type, address, destination, what };
+}
+async function sendTest() {
   try {
-    if (!address) throw new Error("create an account first (Accounts tab)");
-    const amount = $("t-amount").value.trim();
-    const body = { rpc: rpc(), type, address, destination, params: await readParams("t-params") };
-    if (type !== "Invoke") {
-      if (issued) Object.assign(body, { amount, currency: $("t-currency").value.trim(), issuer: $("t-issuer").value.trim() });
-      else body.drops = Math.round(Number(amount) * 1e6);
-    }
-    if (type === "Payment") Object.assign(body, { source_tag: $("t-tag").value.trim(), invoice_id: $("t-invoice").value.trim() });
-    if (type === "Invoke") body.blob = $("t-blob").value.trim();
-    const what = type === "Invoke" ? "" : ` ${amount} ${issued ? $("t-currency").value.trim() : "XAH"}`;
+    const { body, type, address, destination, what } = await testBody();
     if (!await proceed(`Sends a ${type}${what} from ${nameOf(address)}${destination ? " to " + nameOf(destination) : ""}.`)) return;
     status(`Sending ${type}`, "busy");
     track(await api("transaction", body), `${type} · ${nameOf(address)}${destination ? " → " + nameOf(destination) : ""}${what}`, [address, destination]);

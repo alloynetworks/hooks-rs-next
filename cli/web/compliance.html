@@ -55,6 +55,13 @@
   .brand { font: 700 15px var(--mono); white-space: nowrap; }
   .brand em { font-style: normal; color: var(--copper); }
   .brand small { font: 500 11px var(--sans); color: var(--dim); margin-left: 6px; }
+
+  /* The two pages of the tool, as a switch next to the name. */
+  .pages { display: flex; border: 1px solid var(--dim); border-radius: 8px; overflow: hidden; }
+  .pages a { padding: 6px 16px; font: 600 13px var(--sans); color: var(--text); text-decoration: none; white-space: nowrap; }
+  .pages a + a { border-left: 1px solid var(--dim); }
+  .pages a:hover { background: color-mix(in srgb, var(--copper) 18%, transparent); }
+  .pages a.on { background: var(--copper); color: var(--copper-ink); }
   #name { width: 240px; font-weight: 600; }
   #rpc { width: 220px; font: 12px var(--mono); }
   .pill { border: 1px solid var(--line); border-radius: 99px; padding: 2px 9px; font: 600 11px var(--mono); white-space: nowrap; }
@@ -141,12 +148,12 @@
 </head>
 <body>
 <header>
-  <div class="brand">hooks<em>-rs</em><small>compliance builder</small></div>
+  <div class="brand">hooks<em>-rs</em></div>
+  <nav class="pages" aria-label="Pages"><a href="/">Workbench</a><a href="/compliance" class="on" aria-current="page">Compliance builder</a></nav>
   <input id="name" aria-label="Policy name" placeholder="Policy name">
   <span class="grow"></span>
   <input id="rpc" aria-label="Node address" value="https://xahau-test.net" spellcheck="false">
   <span id="network" class="pill">…</span>
-  <a href="/">Workbench</a>
 </header>
 <p id="mainnet" hidden>This node is Xahau mainnet. Installing a policy there is real and costs real XAH. Test runs are refused.</p>
 
@@ -206,8 +213,10 @@
         <label for="o-dtag">Destination tag</label><input id="o-dtag" inputmode="numeric">
         <label for="o-stag">Source tag</label><input id="o-stag" inputmode="numeric">
         <label for="o-invoice">Invoice ID</label><input id="o-invoice" class="mono" placeholder="64 hex digits" spellcheck="false">
+        <label for="o-memo">Memo</label><input id="o-memo" placeholder="text, or hex after 0x">
         <label for="o-params">Parameters</label><input id="o-params" class="mono" placeholder="NAME=0x01, OTHER=text" spellcheck="false">
-        <label for="o-partial">Partial payment</label><div><input type="checkbox" id="o-partial" style="width:auto"></div>
+<label for="o-partial">Partial payment</label><div><input type="checkbox" id="o-partial" style="width:auto"></div>
+        <label for="o-spends">Spends</label><input id="o-spends" class="mono" spellcheck="false" placeholder="the SendMax currency, if the payment has one">
       </div>
       <div class="row"><button class="btn primary" id="one-btn">Evaluate</button></div>
       <div id="one-result"></div>
@@ -227,15 +236,25 @@
     </div>
 
     <div class="view" id="v-install">
-      <p>Builds the hook, installs it at position 0 of the account, then brings the lists on the ledger in line with the policy. The account must be one whose key this tool holds (add accounts in the workbench).</p>
+      <p>Builds the hook, installs it at position 0 of the account, then brings the lists and freeze switches on the ledger in line with the policy. The account must be one whose key this tool holds (add accounts in the workbench).</p>
       <div class="field">
         <label for="i-account">Account</label><select id="i-account"></select>
         <label for="i-ns">Namespace</label><input id="i-ns" value="compliance" spellcheck="false">
       </div>
       <div class="row">
         <button class="btn primary" id="install-btn">Build and install</button>
-        <button class="btn" id="sync-btn">Sync lists only</button>
+        <button class="btn" id="sync-btn">Sync lists and switches</button>
         <button class="btn ghost" id="state-btn">Read ledger state</button>
+      </div>
+      <div id="approve" hidden>
+        <h2>Approve a payment</h2>
+        <p>Sent by the rule's approver to the account above. The approval covers one XAH payment with the counterparty, up to the amount, and is used up by it. An amount of 0 withdraws an open approval.</p>
+        <div class="field">
+          <label for="a-rule">Rule</label><select id="a-rule"></select>
+          <label for="a-party">Counterparty</label><input id="a-party" class="mono" spellcheck="false" placeholder="r…">
+          <label for="a-amount">Up to XAH</label><input id="a-amount" inputmode="decimal">
+        </div>
+        <div class="row"><button class="btn" id="approve-btn">Record approval</button></div>
       </div>
       <div id="install-log" class="log" hidden></div>
     </div>
@@ -297,7 +316,7 @@ const explorer = (hash) => networkId === TESTNET
   : el("span", { className: "mono", textContent: short(hash), title: hash });
 
 /* ---------- the rule blocks ---------- */
-const HUE = { lists: "#58c2a8", amounts: "#e5814a", assets: "#7aa7e0", fields: "#c58be0" };
+const HUE = { lists: "#58c2a8", amounts: "#e5814a", assets: "#7aa7e0", fields: "#c58be0", controls: "#e0b34f" };
 const KINDS = {
   allow_list: { family: "lists", group: "Allow and deny lists", title: "Allow list", hint: "Counterparty must be approved", mark: "✓", make: () => ({ direction: "in", entries: "" }) },
   deny_list: { family: "lists", title: "Deny list", hint: "Counterparty must not be listed", mark: "✕", make: () => ({ direction: "both", entries: "" }) },
@@ -305,8 +324,12 @@ const KINDS = {
   volume_limit: { family: "amounts", title: "Volume limit", hint: "Cap per hour, day or week", mark: "Σ", make: () => ({ direction: "in", period: "day", scope: "account", max_count: "", max_total: "10000" }) },
   asset_limit: { family: "assets", group: "Asset and type limits", title: "Allowed assets", hint: "Payments only in these assets", mark: "◈", make: () => ({ direction: "in", allowed: "XAH" }) },
   type_limit: { family: "assets", title: "Allowed transaction types", hint: "Refuse every other type", mark: "⌗", make: () => ({ direction: "in", allowed: "Payment" }) },
+  type_block: { family: "assets", title: "Blocked transaction types", hint: "Refuse these types only", mark: "⊘", make: () => ({ direction: "out", blocked: "AccountDelete, EscrowCreate, CheckCreate" }) },
+  no_cross: { family: "assets", title: "No cross-currency payments", hint: "Spend the currency delivered", mark: "⇄", make: () => ({ direction: "both" }) },
   required_field: { family: "fields", group: "Required fields", title: "Required field", hint: "Tag, invoice ID or parameter", mark: "#", make: () => ({ direction: "in", field: "destination_tag", param: "", above: "" }) },
   no_partial: { family: "fields", title: "No partial payments", hint: "Refuse the partial-payment flag", mark: "½", make: () => ({ direction: "in" }) },
+  freeze: { family: "controls", group: "Switches and approvals", title: "Freeze switch", hint: "Stop payments with one transaction", mark: "❄", make: () => ({ direction: "both", frozen: "off" }) },
+  approval: { family: "controls", title: "Approval for large payments", hint: "A second account signs off", mark: "✍", make: () => ({ direction: "out", above: "1000", approver: "" }) },
 };
 const lines = (text) => String(text || "").split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
 const assetOf = (line) => { const [currency, issuer] = line.split(/\s+/); return issuer ? { currency, issuer } : { currency }; };
@@ -327,6 +350,9 @@ function wire() {
       if (r.kind === "asset_limit") out.allowed = lines(r.allowed).map(assetOf);
       if (r.kind === "type_limit") out.allowed = lines(r.allowed);
       if (r.kind === "required_field") Object.assign(out, { field: r.field, param: r.param, above: r.above });
+      if (r.kind === "type_block") out.blocked = lines(r.blocked);
+      if (r.kind === "freeze") out.frozen = r.frozen === "on";
+      if (r.kind === "approval") Object.assign(out, { above: r.above, approver: (r.approver || "").trim() });
       return out;
     }),
   };
@@ -427,10 +453,19 @@ function renderRules() {
     if (rule.kind === "type_limit")
       body.append(field(rule, "allowed", "Allowed types, separated by commas", { area: 2, placeholder: "Payment, Invoke" }));
     if (rule.kind === "required_field") {
-      body.append(field(rule, "field", "Field", { options: [["destination_tag", "Destination tag"], ["source_tag", "Source tag"], ["invoice_id", "Invoice ID"], ["param", "Named parameter"]], rerender: true }));
+      body.append(field(rule, "field", "Field", { options: [["destination_tag", "Destination tag"], ["source_tag", "Source tag"], ["invoice_id", "Invoice ID"], ["memo", "Memo"], ["param", "Named parameter"]], rerender: true }));
       if (rule.field === "param") body.append(field(rule, "param", "Name", { placeholder: "REF" }));
       body.append(field(rule, "above", "Only from XAH", { placeholder: "any amount" }));
     }
+    if (rule.kind === "type_block")
+      body.append(field(rule, "blocked", "Blocked types, separated by commas. SetHook cannot be blocked", { area: 2, placeholder: "AccountDelete, EscrowCreate" }));
+    if (rule.kind === "freeze")
+      body.append(field(rule, "frozen", "Switch", { options: [["off", "Off: payments pass"], ["on", "On: payments are refused"]],
+        note: (v) => v === "on" ? "Takes effect on the ledger with Install or Sync." : "" }));
+    if (rule.kind === "approval")
+      body.append(field(rule, "above", "From XAH", { placeholder: "1000" }),
+        field(rule, "approver", "Approver", { placeholder: "r… (an account other than the regulated one)", addr: true,
+          note: () => "Each approval covers one payment to or from one counterparty, up to an amount. Record them under Install." }));
     const card = el("div", { className: "rule" }, grip,
       el("span", { className: "tag", textContent: "R" + rule.tag }), el("span", { className: "title", textContent: k.title }),
       el("div", { className: "ctl" }, up, down, remove), body, el("div", { className: "verdict", hidden: true }));
@@ -505,7 +540,9 @@ async function check() {
     const g = await api("compliance/generate", { policy: wire() });
     generated = g;
     $("source").textContent = g.source;
-    c.textContent = `${policy.rules.length} rule${policy.rules.length === 1 ? "" : "s"}, valid. Fires on ${g.hook_on.length > 3 ? "every transaction type" : g.hook_on.join(", ")}.`;
+c.textContent = `${policy.rules.length} rule${policy.rules.length === 1 ? "" : "s"}, valid. Fires on ${g.hook_on.length > 40 ? "every transaction type" : g.hook_on.length > 6 ? `${g.hook_on.length} transaction types` : g.hook_on.join(", ")}.`;
+    c.title = g.hook_on.join(", ");
+    renderApprovals();
     c.className = "ok"; markBad(""); return true;
   } catch (e) { generated = null; c.textContent = e.message; c.className = "err"; markBad(e.message); return false; }
 }
@@ -521,7 +558,7 @@ async function build() {
   const m = $("metrics"); m.hidden = false;
   m.textContent = `Built: ${r.size.toLocaleString()} bytes (about ${(r.size * 500 / 1e6).toFixed(2)} XAH to install on the testnet), nesting ${r.depth} of ${r.limits.depth}, worst case ${r.worst_case.toLocaleString()} instructions per transaction (limit ${r.limits.worst_case.toLocaleString()}). `
     + `Fees with the hook installed: a payment to or from the account costs its sender about ${drops(r.fees.payment)} (${xahOf(r.fees.payment)}) instead of ${r.fees.base}`
-    + (r.fees.list_update ? `; a list change costs about ${drops(r.fees.list_update)}.` : ".");
++ [["list_update", "a list change"], ["freeze_update", "moving a freeze switch"], ["approval", "an approval"]].filter(([k]) => r.fees[k]).map(([k, what]) => `; ${what} costs about ${drops(r.fees[k])}`).join("") + ".";
   status("Hook built.", "ok");
   return r;
 }
@@ -554,7 +591,7 @@ async function estimate(txs) {
   return await api("compliance/fees", { policy: wire(), worst_case: hook.worst_case, txs });
 }
 const feeParts = (f) => f.fires
-  ? `${drops(f.total)} (${xahOf(f.total)}): ${f.base} base + ${f.hook.toLocaleString()} for the hook${f.params ? ` + ${f.params} for hook parameters` : ""}`
+  ? `${drops(f.total)} (${xahOf(f.total)}): ${f.base} base + ${f.hook.toLocaleString()} for the hook${f.params ? ` + ${f.params} for hook parameters` : ""}${f.memo ? ` + ${f.memo} for the memo` : ""}`
   : `${drops(f.total)}: the hook does not fire on this type, so the policy adds nothing`;
 async function addFees(run, actual) {
   try { run.fees = (await estimate(run.cases.map((c) => c.tx))).fees; }
@@ -658,11 +695,14 @@ const txBody = (tx) => {
     if (tx.destination_tag !== null) body.destination_tag = String(tx.destination_tag);
     if (tx.source_tag !== null) body.source_tag = String(tx.source_tag);
     if (tx.invoice_id) body.invoice_id = tx.invoice_id;
+    if (tx.memo) body.memo = tx.memo;
   }
   return body;
 };
 const listOp = (account, accountHex, list, present) => ({ address: account, type: "Invoke", destination: "", params: [
   { name: "COP", value: present ? "0x01" : "0x00" }, { name: "CLIST", value: "0x" + Number(list).toString(16).padStart(2, "0") }, { name: "CACC", value: "0x" + accountHex }] });
+const byte = (n) => "0x" + Number(n).toString(16).padStart(2, "0");
+const freezeOp = (account, rule, on) => ({ address: account, type: "Invoke", destination: "", params: [{ name: "CFRZ", value: on ? "0x01" : "0x00" }, { name: "CLIST", value: byte(rule) }] });
 const accountHex = async (address) => (await api("util/account-id", { address })).hex;
 const hookResult = (t, account) => (t.executions || []).find((x) => x.account === account);
 
@@ -672,7 +712,7 @@ $("run-ledger").onclick = (e) => working(e.target, async () => {
   if (!held($("me").value) || !held($("other").value)) throw new Error("Both accounts must be ones this tool holds keys for. Add test accounts in the workbench.");
   const logBox = $("run-log"); logBox.hidden = false; logBox.textContent = "";
   const log = (line) => { logBox.textContent += line + "\n"; logBox.scrollTop = logBox.scrollHeight; };
-  const { run, me, other } = await runCases(true);
+  const { run, me } = await runCases(true);
   const hook = await build();
   await addFees(run);
   const hookOn = generated.hook_on;
@@ -681,21 +721,19 @@ $("run-ledger").onclick = (e) => working(e.target, async () => {
   if (!/^tes/.test(dep.result.engine_result || "")) throw new Error("Installing failed: " + dep.result.engine_result);
   await validated(dep.result.hash);
   log("Installed.");
-  const otherHex = await accountHex(other);
-  const member = {}, actual = {};
+  const actual = {};
   let matches = 0, feesRight = 0;
   try {
     for (let i = 0; i < run.cases.length; i++) {
       const c = run.cases[i], want = c.expected;
       log(`${i + 1}/${run.cases.length} ${c.label}`);
       actual[i] = { pending: true }; renderRun(run, actual);
+      // Lists, switches and approvals the case needs, as the hook's own maintenance transactions.
       for (const s of c.setup) {
-        if (!!member[s.list] === s.present) continue;
-        const t = await send(listOp(me, otherHex, s.list, s.present), null);
+        const t = await send(txBody(s.tx), null);
         const h = hookResult(t, me);
-        if (!h || h.verdict !== "accept") throw new Error(`Could not update list R${s.list}: ${h ? h.message : t.result}`);
-        member[s.list] = s.present;
-        log(`  list R${s.list}: counterparty ${s.present ? "added" : "removed"}`);
+        if (!h || h.verdict !== "accept") throw new Error(`Setup failed (${s.label}): ${h ? h.message : t.result}`);
+        log(`  ${s.label}`);
       }
       const t = await send(txBody(c.tx), log);
       const h = hookResult(t, me);
@@ -724,7 +762,7 @@ function oneTx(me) {
   const params = lines($("o-params").value).map((p) => { const i = p.indexOf("="); return i < 0 ? { name: p, value: "0x01" } : { name: p.slice(0, i).trim(), value: p.slice(i + 1).trim() }; });
   return { type, account: out ? me : party, destination: out ? party : me, amount: /^payment$/i.test(type) ? $("o-amount").value.trim() : "",
     currency: $("o-currency").value.trim() || "XAH", issuer: $("o-issuer").value.trim(), destination_tag: $("o-dtag").value.trim(), source_tag: $("o-stag").value.trim(),
-    invoice_id: $("o-invoice").value.trim(), flags: $("o-partial").checked ? 0x20000 : 0, params };
+invoice_id: $("o-invoice").value.trim(), memo: $("o-memo").value, send_max_currency: $("o-spends").value.trim(), flags: $("o-partial").checked ? 0x20000 : 0, params };
 }
 $("one-btn").onclick = (e) => working(e.target, async () => {
   const me = $("me").value;
@@ -745,7 +783,7 @@ $("replay-btn").onclick = (e) => working(e.target, async () => {
   if (!me) throw new Error("That transaction has no destination. Choose the sender.");
   const r = await api("compliance/simulate", { policy: wire(), hook_account: me, tx });
   const amount = tx.amount ? `${tx.amount} ${currencyLabel(tx.currency)}` : "";
-  const extra = (hexCurrency(tx.currency) ? ` Currency code ${tx.currency}, issuer ${tx.issuer}.` : tx.issuer ? ` Issuer ${tx.issuer}.` : "") + (tx.destination_tag !== null ? ` Destination tag ${tx.destination_tag}.` : "") + (tx.source_tag !== null ? ` Source tag ${tx.source_tag}.` : "") + (tx.invoice_id ? " Has an invoice ID." : "");
+  const extra = (hexCurrency(tx.currency) ? ` Currency code ${tx.currency}, issuer ${tx.issuer}.` : tx.issuer ? ` Issuer ${tx.issuer}.` : "") + (tx.destination_tag !== null ? ` Destination tag ${tx.destination_tag}.` : "") + (tx.source_tag !== null ? ` Source tag ${tx.source_tag}.` : "") + (tx.invoice_id ? " Has an invoice ID." : "") + (tx.memo ? " Has a memo." : "") + (tx.send_max_currency ? ` Spends ${currencyLabel(tx.send_max_currency)} (SendMax).` : "");
   box.append(el("div", { className: "result" },
     el("div", {}, el("b", { textContent: `${found.type} ${amount}` }), el("span", { className: "dim", textContent: `  ledger ${found.ledger}` })),
     el("div", { className: "mono dim", textContent: `${tx.account} → ${tx.destination || "(no destination)"}` }),
@@ -767,7 +805,8 @@ async function syncLists(log) {
   const address = $("i-account").value, namespace = $("i-ns").value.trim() || "compliance";
   if (!generated && !await check()) throw new Error($("check").textContent);
   const wanted = generated.lists;
-  const onLedger = (await api("compliance/state", { rpc: rpc(), address, namespace })).lists;
+  const ledger = await api("compliance/state", { rpc: rpc(), address, namespace });
+  const onLedger = ledger.lists;
   let changes = 0;
   for (const [tag, want] of Object.entries(wanted)) {
     const have = onLedger[tag] || [];
@@ -779,7 +818,14 @@ async function syncLists(log) {
       log(`List R${tag}: ${present ? "added" : "removed"} ${account}`); changes++;
     }
   }
-  log(changes ? `Lists in line with the policy (${changes} change${changes === 1 ? "" : "s"}).` : "Lists already match the policy.");
+for (const [tag, on] of Object.entries(generated.switches || {})) {
+    if (ledger.frozen.includes(Number(tag)) === on) continue;
+    const t = await send(freezeOp(address, tag, on), null);
+    const h = hookResult(t, address);
+    if (!h || h.verdict !== "accept") throw new Error(`Freeze R${tag}: the hook did not accept the change: ${h ? h.message : t.result}`);
+    log(`Freeze R${tag}: switched ${on ? "on" : "off"}`); changes++;
+  }
+  log(changes ? `Lists and switches in line with the policy (${changes} change${changes === 1 ? "" : "s"}).` : "Lists and switches already match the policy.");
 }
 async function guardNetwork(what) {
   await network();
@@ -799,15 +845,43 @@ $("install-btn").onclick = (e) => working(e.target, async () => {
   await syncLists(log);
   status("Policy installed.", "ok");
 });
-$("sync-btn").onclick = (e) => working(e.target, async () => { await guardNetwork("Update the lists"); await syncLists(installLog()); status("Lists synced.", "ok"); });
+$("sync-btn").onclick = (e) => working(e.target, async () => { await guardNetwork("Update the lists and switches"); await syncLists(installLog()); status("Lists and switches synced.", "ok"); });
 $("state-btn").onclick = (e) => working(e.target, async () => {
   const log = installLog();
   const s = await api("compliance/state", { rpc: rpc(), address: $("i-account").value, namespace: $("i-ns").value.trim() || "compliance" });
   const tags = Object.keys(s.lists);
-  if (!tags.length && !s.counters.length) log("Nothing is stored in this namespace.");
+if (!tags.length && !s.counters.length && !s.frozen.length && !s.approvals.length) log("Nothing is stored in this namespace.");
+  for (const tag of s.frozen) log(`Freeze R${tag}: on`);
+  for (const a of s.approvals) log(`Approval R${a.tag}: ${a.amount} XAH for a payment with ${a.account}`);
   for (const tag of tags) log(`List R${tag}: ${s.lists[tag].length ? s.lists[tag].join(", ") : "(empty)"}`);
   for (const c of s.counters) log(`Counter R${c.tag}${c.account ? " for " + c.account : ""}: ${c.count} payments, ${c.total} XAH in period ${c.period}`);
   status("Read the ledger state.", "ok");
+});
+
+/* ---------- approvals ---------- */
+function renderApprovals() {
+  const rules = policy.rules.filter((r) => r.kind === "approval");
+  $("approve").hidden = !rules.length;
+  const s = $("a-rule"), keep = s.value; s.textContent = "";
+  for (const r of rules) s.append(el("option", { value: r.tag, textContent: `R${r.tag}: from ${r.above} XAH, approver ${short((r.approver || "").trim())}` }));
+  if ([...s.options].some((o) => o.value === keep)) s.value = keep;
+}
+$("approve-btn").onclick = (e) => working(e.target, async () => {
+  const rule = policy.rules.find((r) => String(r.tag) === $("a-rule").value);
+  if (!rule) throw new Error("The policy has no approval rule.");
+  const approver = (rule.approver || "").trim(), account = $("i-account").value, party = $("a-party").value.trim();
+  if (!held(approver)) throw new Error("This tool does not hold the approver's key. The approver sends the Invoke from their own wallet with the parameters CAPR, CACC and CAMT.");
+  const xah = $("a-amount").value.trim();
+  if (!/^\d+(\.\d{1,6})?$/.test(xah)) throw new Error("The amount is XAH with at most 6 decimal places.");
+  const amount = BigInt(xah.split(".")[0]) * 1000000n + BigInt(((xah.split(".")[1] || "") + "000000").slice(0, 6));
+  await guardNetwork("Record this approval");
+  const log = installLog();
+  const t = await send({ address: approver, type: "Invoke", destination: account, params: [
+    { name: "CAPR", value: byte(rule.tag) }, { name: "CACC", value: "0x" + await accountHex(party) }, { name: "CAMT", value: "0x" + amount.toString(16).padStart(16, "0") }] }, null);
+  const h = hookResult(t, account);
+  if (!h || h.verdict !== "accept") throw new Error(`The hook did not record the approval: ${h ? h.message : t.result}`);
+  log(amount ? `Approval R${rule.tag}: ${xah} XAH for one payment with ${party} (fee ${drops(t.fee)}).` : `Approval R${rule.tag} for ${party} withdrawn.`);
+  status("Approval recorded.", "ok");
 });
 
 /* ---------- start ---------- */
