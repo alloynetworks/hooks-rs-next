@@ -4,9 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>hooks-rs help</title>
+<script nonce="{{nonce}}">
+// Before anything is drawn: a theme chosen with the button wins over the system's.
+try { const t = localStorage.getItem("hooks-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) { /* follow the system */ }
+</script>
 <style>
-  /* Same patina and copper as the other two pages. No script: this page
-     only explains. */
+  /* Same patina and copper as the other two pages. Its only script is
+     the dark and light switch. */
   :root {
     color-scheme: dark;
     --bg: #0c1312; --surface: #121b1a; --line: #233230;
@@ -15,14 +19,23 @@
     --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
     --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   }
+  /* Light: the system's setting unless the button chose dark, or the button's choice. */
   @media (prefers-color-scheme: light) {
-    :root {
+    :root:not([data-theme="dark"]) {
       color-scheme: light;
       --bg: #f3f1ea; --surface: #fbfaf5; --line: #d9d5c7;
       --text: #1d2a27; --dim: #5c6f69; --faint: #8b9a95;
       --copper: #b9521c; --copper-ink: #fff7f0; --patina: #1f7f6b; --warn: #9a6a00;
     }
   }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f3f1ea; --surface: #fbfaf5; --line: #d9d5c7;
+    --text: #1d2a27; --dim: #5c6f69; --faint: #8b9a95;
+    --copper: #b9521c; --copper-ink: #fff7f0; --patina: #1f7f6b; --warn: #9a6a00;
+  }
+  .theme { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; font: 600 12px var(--sans); color: var(--dim); cursor: pointer; white-space: nowrap; }
+  .theme:hover { color: var(--text); border-color: var(--dim); }
   * { box-sizing: border-box; }
   html { scroll-behavior: smooth; scroll-padding-top: 16px; }
   @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
@@ -72,6 +85,8 @@
 <header>
   <div class="brand">hooks<em>-rs</em></div>
   <nav class="pages" aria-label="Pages"><a href="/">Workbench</a><a href="/compliance">Compliance builder</a><a href="/help" class="on" aria-current="page">Help</a></nav>
+  <span style="flex:1"></span>
+  <button class="theme" id="theme" type="button">Theme</button>
 </header>
 
 <div class="layout">
@@ -354,5 +369,24 @@
 </section>
 </main>
 </div>
+<script nonce="{{nonce}}">
+// Dark or light: the system's setting until the button is used, then the
+// choice, kept in this browser for all three pages.
+(() => {
+  const root = document.documentElement, button = document.getElementById("theme");
+  const system = matchMedia("(prefers-color-scheme: dark)");
+  const next = () => (root.dataset.theme || (system.matches ? "dark" : "light")) === "dark" ? "light" : "dark";
+  const label = () => { button.textContent = next() === "light" ? "Light mode" : "Dark mode"; button.title = `Switch to ${next()} mode`; };
+  const changed = () => { label(); dispatchEvent(new Event("themechange")); };
+  button.onclick = () => {
+    const to = next();
+    root.dataset.theme = to;
+    try { localStorage.setItem("hooks-theme", to); } catch (e) { /* this visit only */ }
+    changed();
+  };
+  system.addEventListener("change", changed);
+  label();
+})();
+</script>
 </body>
 </html>

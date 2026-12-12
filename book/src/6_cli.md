@@ -242,5 +242,8 @@ and asks before every signed transaction.
 The switch at the top of the page leads to the
 [compliance builder](7_compliance.md) and to **Help**, a guide to both
 pages by task: accounts, testing, day-to-day policy changes, going to
-mainnet and signing outside the tool. It follows the system's light or
-dark setting, as the other pages do.
+mainnet and signing outside the tool.
+
+All three pages follow the system's light or dark setting. The button at
+the top right switches between the two, and the choice is kept in the
+browser for all three.
