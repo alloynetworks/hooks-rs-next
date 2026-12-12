@@ -121,7 +121,11 @@ rather than a fix. Differences in form:
 hooks serve
 ```
 
-Opens a workbench at `http://127.0.0.1:4300`, laid out on one screen:
+Opens a workbench at `http://127.0.0.1:4300`. The **Help** page linked at
+its top is a guide to the whole tool by task, from a first hook to
+installing on mainnet without handing over a key.
+
+The workbench is laid out on one screen:
 
 - **Library and editor.** The example hooks with a filter, several files in
   tabs (kept in the browser), compile errors and the ledger checker's

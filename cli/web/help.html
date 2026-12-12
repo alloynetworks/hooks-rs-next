@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hooks-rs help</title>
+<style>
+  /* Same patina and copper as the other two pages. No script: this page
+     only explains. */
+  :root {
+    color-scheme: dark;
+    --bg: #0c1312; --surface: #121b1a; --line: #233230;
+    --text: #e4ede9; --dim: #8aa19b; --faint: #5d726d;
+    --copper: #e5814a; --copper-ink: #1c0d04; --patina: #58c2a8; --warn: #e9b949;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --bg: #f3f1ea; --surface: #fbfaf5; --line: #d9d5c7;
+      --text: #1d2a27; --dim: #5c6f69; --faint: #8b9a95;
+      --copper: #b9521c; --copper-ink: #fff7f0; --patina: #1f7f6b; --warn: #9a6a00;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 var(--sans); }
+  :focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
+  .brand { font: 700 15px var(--mono); }
+  .brand em { font-style: normal; color: var(--copper); }
+  .pages { display: flex; border: 1px solid var(--dim); border-radius: 8px; overflow: hidden; }
+  .pages a { padding: 6px 16px; font: 600 13px var(--sans); color: var(--text); text-decoration: none; white-space: nowrap; }
+  .pages a + a { border-left: 1px solid var(--dim); }
+  .pages a:hover { background: color-mix(in srgb, var(--copper) 18%, transparent); }
+  .pages a.on { background: var(--copper); color: var(--copper-ink); }
+  .layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 40px; max-width: 1080px; margin: 0 auto; padding: 28px 20px 80px; }
+  nav.toc { position: sticky; top: 16px; align-self: start; max-height: calc(100vh - 32px); overflow: auto; font-size: 13px; }
+  nav.toc h2 { font: 600 10px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin: 0 0 8px; }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; }
+  nav.toc a { display: block; padding: 4px 8px; border-radius: 6px; color: var(--dim); text-decoration: none; }
+  nav.toc a:hover { color: var(--text); background: var(--surface); }
+  main { max-width: 70ch; min-width: 0; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px; text-wrap: balance; }
+  .lede { color: var(--dim); margin: 0 0 32px; font-size: 16px; }
+  section { padding-top: 8px; margin-bottom: 40px; }
+  section > h2 { font-size: 20px; margin: 0 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 15px; margin: 24px 0 6px; }
+  p { margin: 0 0 12px; }
+  ol, ul { margin: 0 0 14px; padding-left: 22px; }
+  li { margin: 4px 0; }
+  a { color: var(--patina); }
+  code, kbd { font: 13px var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
+  pre { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 0 0 14px; }
+  pre code { background: none; border: 0; padding: 0; }
+  b.ui { font-weight: 600; white-space: nowrap; }
+  .note { border-left: 3px solid var(--patina); background: var(--surface); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 0 0 14px; }
+  .note.warn { border-left-color: var(--warn); }
+  .scroll { overflow-x: auto; margin: 0 0 14px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  th { font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+  @media (max-width: 800px) {
+    .layout { grid-template-columns: 1fr; gap: 16px; }
+    nav.toc { position: static; max-height: none; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">hooks<em>-rs</em></div>
+  <nav class="pages" aria-label="Pages"><a href="/">Workbench</a><a href="/compliance">Compliance builder</a><a href="/help" class="on" aria-current="page">Help</a></nav>
+</header>
+
+<div class="layout">
+<nav class="toc" aria-label="On this page">
+  <h2>On this page</h2>
+  <ol>
+    <li><a href="#what">What this is</a></li>
+    <li><a href="#start">Starting it</a></li>
+    <li><a href="#accounts">Accounts and keys</a></li>
+    <li><a href="#workbench">Write and try a hook</a></li>
+    <li><a href="#compliance">Build a compliance policy</a></li>
+    <li><a href="#operate">Run a policy day to day</a></li>
+    <li><a href="#mainnet">Going to mainnet</a></li>
+    <li><a href="#sign">Signing outside the tool</a></li>
+    <li><a href="#file">Installing a compiled file</a></li>
+    <li><a href="#setup">Hooks that need account settings</a></li>
+    <li><a href="#fees">What it costs</a></li>
+    <li><a href="#cli">Command line</a></li>
+    <li><a href="#trouble">When something goes wrong</a></li>
+    <li><a href="#limits">What it does not do</a></li>
+  </ol>
+</nav>
+
+<main>
+<h1>Help</h1>
+<p class="lede">How to write a hook, build a compliance policy, test both on the testnet, and put them on a real account without handing over its key.</p>
+
+<section id="what">
+<h2>What this is</h2>
+<p>A hook is a small program installed on a Xahau account. The ledger runs it whenever a transaction of a chosen type touches that account, and the hook can accept or refuse the transaction.</p>
+<p>This tool has two working pages:</p>
+<ul>
+  <li><b class="ui">Workbench</b>: for people who write hooks. An editor, a compiler, and forms to install a hook and send transactions at it.</li>
+  <li><b class="ui">Compliance builder</b>: for people who set policy and do not write code. You arrange rule blocks, and the tool turns them into a hook, predicts what it will do, and checks that prediction on the testnet.</li>
+</ul>
+<p>Everything runs on your own machine. The pages talk to a small local server, and that server talks to one outside address only: the Xahau node named in the <b class="ui">Node</b> field at the top.</p>
+</section>
+
+<section id="start">
+<h2>Starting it</h2>
+<ol>
+  <li>Start the server from the folder that holds the hooks library:
+<pre><code>hooks serve</code></pre></li>
+  <li>Open the address it prints, usually <code>http://127.0.0.1:4300</code>.</li>
+  <li>Check the pill next to the <b class="ui">Node</b> field. It names the network the node belongs to. The tool starts on the testnet.</li>
+</ol>
+<div class="note warn">When the node is Xahau mainnet, the page shows a warning and asks before every transaction. Transactions and fees there are real and cannot be undone.</div>
+</section>
+
+<section id="accounts">
+<h2>Accounts and keys</h2>
+<p>Accounts are managed on the Workbench, under <b class="ui">Accounts</b>. Both pages share the same list. There are three ways to add one:</p>
+<div class="scroll"><table>
+  <tr><th>Button</th><th>What you get</th><th>Where the key is</th></tr>
+  <tr><td><b class="ui">Create account</b></td><td>A new account. Click <b class="ui">Fund</b> on its card to fill it from the testnet faucet.</td><td>In a file on this machine. The tool signs for it.</td></tr>
+  <tr><td><b class="ui">Import</b></td><td>An account you made earlier with this tool, from its 64-digit key.</td><td>The same.</td></tr>
+  <tr><td><b class="ui">Add external account</b></td><td>An existing account, by address. No key is asked for.</td><td>Wherever you keep it. You sign each transaction yourself: see <a href="#sign">Signing outside the tool</a>.</td></tr>
+</table></div>
+<p>Keys the tool holds are kept in <code>.hooks-builder/accounts.json</code> beside the server, readable only by you, and never sent to the page. Use created accounts for testing and external accounts for anything real.</p>
+<p>One more account can appear in the list by itself: <code>staging</code>. It pays for putting a hook's code on the ledger on behalf of an external account, and is explained under <a href="#mainnet">Going to mainnet</a>.</p>
+</section>
+
+<section id="workbench">
+<h2>Write and try a hook</h2>
+<ol>
+  <li>On the Workbench, pick a starting point from the library on the left, or write your own in the editor.</li>
+  <li>Click <b class="ui">Compile</b>. The <b class="ui">Build</b> tab at the bottom shows errors with their line, or the size of the hook and what running it will cost.</li>
+  <li>Open <b class="ui">Deploy</b>. Choose the account, tick the transaction types under <b class="ui">Fires on</b>, and add any install parameters the hook reads.</li>
+  <li>Click <b class="ui">Estimate fee</b> if you want the price first, then <b class="ui">Install hook</b>.</li>
+  <li>Open <b class="ui">Test</b>. Choose a transaction, who sends it and to whom, and click <b class="ui">Send transaction</b>.</li>
+  <li>Read the outcome in the <b class="ui">Transactions</b> tab: whether the hook accepted or rolled back, its message and its return code.</li>
+</ol>
+<p>Two more views help while testing:</p>
+<ul>
+  <li><b class="ui">State</b> shows what the hook has stored on the ledger, and reloads after each transaction you send.</li>
+  <li><b class="ui">Debug stream</b> shows the hook's trace output live from the node.</li>
+</ul>
+<p>The <b class="ui">.wasm</b> button saves the compiled hook to a file. You can install that same file later, from this page or the command line: see <a href="#file">Installing a compiled file</a>.</p>
+</section>
+
+<section id="compliance">
+<h2>Build a compliance policy</h2>
+<p>A policy is an ordered list of rules. Each rule checks one thing about a transaction, and the first rule that fails stops the transaction.</p>
+
+<h3>1. Arrange the rules</h3>
+<ol>
+  <li>On the Compliance builder, drag a block into the policy, or click it.</li>
+  <li>Fill in the block: a list of addresses, a limit, an asset, an approver.</li>
+  <li>Choose whether it applies to incoming transactions, outgoing ones, or both.</li>
+  <li>Drag rules into the order they should be checked.</li>
+</ol>
+<p>Each rule gets a number, <code>R1</code>, <code>R2</code> and so on, which it keeps when you reorder. When a rule refuses a transaction, that number is recorded on the ledger with the reason, for example <code>R5: amount is above the maximum</code>.</p>
+
+<div class="scroll"><table>
+  <tr><th>Block</th><th>A transaction passes when</th></tr>
+  <tr><td>Allow list</td><td>the other party is on the list</td></tr>
+  <tr><td>Deny list</td><td>the other party is not on the list</td></tr>
+  <tr><td>Amount limit</td><td>a payment in the rule's asset is within the minimum and maximum</td></tr>
+  <tr><td>Volume limit</td><td>payments in the hour, day or week stay under a count and an XAH total</td></tr>
+  <tr><td>Allowed assets</td><td>the payment is in XAH or one of the listed issued currencies</td></tr>
+  <tr><td>Allowed transaction types</td><td>the transaction's type is listed</td></tr>
+  <tr><td>Blocked transaction types</td><td>the transaction's type is not listed</td></tr>
+  <tr><td>No cross-currency payments</td><td>the payment spends the same currency it delivers</td></tr>
+  <tr><td>Required field</td><td>the payment carries a destination tag, source tag, invoice ID, memo or named parameter</td></tr>
+  <tr><td>No partial payments</td><td>the payment is not a partial payment</td></tr>
+  <tr><td>Freeze switch</td><td>the rule's switch is off</td></tr>
+  <tr><td>Approval for large payments</td><td>the payment is below the rule's amount, or the approver has approved it</td></tr>
+</table></div>
+<p>An issued currency, such as a stablecoin, is a currency code and the address of its issuer. Write the code as three characters (<code>USD</code>) or a longer name (<code>EURQ</code>).</p>
+
+<h3>2. See what it will do</h3>
+<ul>
+  <li><b class="ui">Test run</b>, <b class="ui">Simulate</b>: makes one transaction that complies and one that breaks each rule, and shows every rule's verdict for each. Nothing is sent.</li>
+  <li><b class="ui">One transaction</b>: describe a transaction and see which rule decides.</li>
+  <li><b class="ui">Replay by hash</b>: take a real past transaction and see what the policy would have done with it.</li>
+</ul>
+
+<h3>3. Prove it on the testnet</h3>
+<ol>
+  <li>Choose a <b class="ui">Regulated account</b> and a <b class="ui">Counterparty</b>, both funded testnet accounts the tool holds keys for.</li>
+  <li>Click <b class="ui">Confirm on testnet</b>.</li>
+  <li>Read the summary. It should say every transaction matches the simulation.</li>
+</ol>
+<p>The run installs the real compiled hook, sends the same test transactions, compares each result with the prediction, and removes the hook again. For issued currencies the counterparty stands in as the issuer, since the real issuer's key is not yours to use; nothing else about the hook changes.</p>
+
+<h3>4. Install it</h3>
+<ol>
+  <li>Open the <b class="ui">Install</b> tab and choose the regulated account.</li>
+  <li>Click <b class="ui">Build and install</b>.</li>
+</ol>
+<p>This installs the hook and then writes the policy's lists and freeze switches to the ledger. For a real account, read <a href="#mainnet">Going to mainnet</a> first.</p>
+</section>
+
+<section id="operate">
+<h2>Run a policy day to day</h2>
+<p>Lists, freeze switches and approvals live in the hook's stored data, not in its code. Changing them costs one small transaction and never needs a reinstall.</p>
+<div class="scroll"><table>
+  <tr><th>To</th><th>Do this, on the Install tab</th><th>Sent by</th></tr>
+  <tr><td>Add or remove an address on a list</td><td>Edit the list in the rule, then <b class="ui">Sync lists and switches</b></td><td>The regulated account</td></tr>
+  <tr><td>Stop or resume payments</td><td>Set the freeze rule's <b class="ui">Switch</b> to on or off, then <b class="ui">Sync lists and switches</b></td><td>The regulated account</td></tr>
+  <tr><td>Approve one large payment</td><td>Under <b class="ui">Approve a payment</b>, pick the rule, the other party and the amount, then <b class="ui">Record approval</b></td><td>The rule's approver</td></tr>
+  <tr><td>See what is on the ledger now</td><td><b class="ui">Read ledger state</b></td><td>Nobody; it only reads</td></tr>
+</table></div>
+<p>An approval covers one payment with one counterparty, up to the approved amount, and is used up by that payment. Approving an amount of zero withdraws an approval that has not been used.</p>
+<p>Changing the rules themselves, as opposed to their lists, changes the hook's code. That needs <b class="ui">Build and install</b> again.</p>
+</section>
+
+<section id="mainnet">
+<h2>Going to mainnet</h2>
+<p>The aim is to install exactly the hook you tested, on a real account, without the account's key ever entering this tool.</p>
+<ol>
+  <li><b>Test on the testnet first.</b> Run <b class="ui">Confirm on testnet</b> for a policy, or install and exercise the hook on a test account.</li>
+  <li><b>Write down the hook hash.</b> The same compiled hook has the same hash on every network, so this is how you will recognise it later.</li>
+  <li><b>Point the tool at mainnet.</b> Put a mainnet node's address in the <b class="ui">Node</b> field. The pill and the warning confirm it.</li>
+  <li><b>Add the real account as an external account</b>, on the Workbench under <b class="ui">Accounts</b>, with its address and its public key.</li>
+  <li><b>Install as usual.</b> The first time, the tool creates an account named <code>staging</code> and stops, asking you to fund it.</li>
+  <li><b>Fund <code>staging</code></b> with a little more than 500 drops for each byte of the hook, plus the account reserve. A typical policy is a few XAH.</li>
+  <li><b>Install again.</b> The tool puts the code on the ledger from <code>staging</code>, then shows a dialog with the bytes to sign.</li>
+  <li><b>Check the hash, then sign</b> outside the tool and paste the signature back. See the next section.</li>
+  <li><b>Sync lists and switches.</b> Each of those is a transaction from the real account too, so each one opens the same dialog.</li>
+</ol>
+<div class="note"><b>Why two accounts.</b> Hook code is too large and too costly to route through an outside signer. So a throwaway account pays to place the code on the ledger, and the real account installs it by its hash in a transaction of a few dozen bytes. Afterwards the throwaway removes its own copy; the code stays for as long as the real account has the hook.</div>
+<div class="note"><b>What the tool holds on mainnet.</b> Only the key of <code>staging</code>, which controls a small balance and nothing else. It never holds the real account's key.</div>
+<p>Testnet and mainnet are separate ledgers. A hook installed on the testnet does not exist on mainnet until it is installed there once, which is what the steps above do.</p>
+</section>
+
+<section id="sign">
+<h2>Signing outside the tool</h2>
+<p>When a transaction is from an external account, the tool prepares it, asks the node for its fee, and then stops and shows a dialog titled <b class="ui">Sign elsewhere</b> instead of sending it.</p>
+<ol>
+  <li>Copy the <b>bytes to sign</b> from the dialog.</li>
+  <li>Sign them with the account's key, using whatever holds that key: a signing device, a key-management service, or a signing library on another machine.</li>
+  <li>Paste the signature into the dialog and click <b class="ui">Submit</b>.</li>
+</ol>
+<p>How the bytes are signed depends on the key's type:</p>
+<div class="scroll"><table>
+  <tr><th>Key type</th><th>Public key starts with</th><th>Sign</th></tr>
+  <tr><td>ed25519</td><td><code>ED</code></td><td>the bytes themselves</td></tr>
+  <tr><td>secp256k1</td><td><code>02</code> or <code>03</code></td><td>the first half of the SHA-512 of the bytes; return the signature in DER form</td></tr>
+</table></div>
+<p>Three things to know:</p>
+<ul>
+  <li><b>It expires.</b> A prepared transaction is valid for about an hour. After that, prepare it again.</li>
+  <li><b>One at a time.</b> It names the account's next sequence number. Send nothing else from that account until it is submitted.</li>
+  <li><b>Without a public key</b>, the dialog shows the unsigned transaction instead, for a wallet that fills in the key itself. Paste the whole signed transaction back.</li>
+</ul>
+<div class="note warn">You are signing what this tool prepared. For a hook install, compare the hook hash shown when the code was staged with the hash you tested. They must be identical.</div>
+<p>An account that signs with a regular key should be added without a public key.</p>
+</section>
+
+<section id="file">
+<h2>Installing a compiled file</h2>
+<p>A compiled hook is a <code>.wasm</code> file. You can save one with the <b class="ui">.wasm</b> button and install it later, or on another machine, without the source.</p>
+<ol>
+  <li>On the Workbench, open <b class="ui">Deploy</b>.</li>
+  <li>Click <b class="ui">Choose .wasm file…</b> and pick the file.</li>
+  <li>Compare the hash shown with the one you expect.</li>
+  <li>Set <b class="ui">Fires on</b> and any parameters. A compiled file does not say which it needs.</li>
+  <li>Click <b class="ui">Install hook</b>.</li>
+</ol>
+<p>The file is checked against the ledger's rules and installed byte for byte, so its hash does not change. <b class="ui">Use the editor instead</b> switches back. Who signs is decided by the account you chose, the same as any other install.</p>
+<div class="note warn">A hook has authority over the transactions of the account it is on. Install only files you built yourself or whose hash you can check against a source you trust.</div>
+</section>
+
+<section id="setup">
+<h2>Hooks that need account settings</h2>
+<p>Some hooks need more than the install. When a library hook lists its setup, the steps appear above the Deploy form under <b class="ui">Setup for this hook</b>, in the order to do them.</p>
+<p>The example in the library is <code>claim_reward_cron</code>, which claims the account's rewards on a schedule:</p>
+<ol>
+  <li>On <b class="ui">Test</b>, send an <b>AccountSet</b> that sets flag 11. This lets hooks run on transactions nobody sends, such as a schedule.</li>
+  <li>On <b class="ui">Deploy</b>, tick <b>Cron</b> only under <b class="ui">Fires on</b>, tick <b class="ui">Collect</b>, and install.</li>
+  <li>On <b class="ui">Test</b>, send a <b>CronSet</b>. <b class="ui">Next reward claim</b> fills in the right start time for the account.</li>
+</ol>
+<p>To stop it: send a CronSet with <b class="ui">Remove the schedule</b> ticked, remove the hook, and send an AccountSet that clears flag 11.</p>
+</section>
+
+<section id="fees">
+<h2>What it costs</h2>
+<div class="scroll"><table>
+  <tr><th>What</th><th>Cost</th><th>Paid by</th></tr>
+  <tr><td>Installing a hook with its code</td><td>About 500 drops per byte, once</td><td>The account that installs, or <code>staging</code></td></tr>
+  <tr><td>Installing by hash</td><td>About 10 drops</td><td>The account that installs</td></tr>
+  <tr><td>A transaction a hook runs on</td><td>10 drops, plus the hook's worst-case count, plus 1 drop per byte of parameters and memo</td><td>The sender of that transaction</td></tr>
+  <tr><td>A transaction the hook does not fire on</td><td>10 drops, as without the hook</td><td>The sender</td></tr>
+</table></div>
+<p>A million drops is one XAH. A refused transaction pays the same fee as an accepted one. <b class="ui">Estimate fee</b> on the Workbench, and the fee column in the Compliance builder, ask the node for the exact figure before anything is sent.</p>
+<p>The estimate cannot include hooks on the other party's account, or a ledger under load, where every fee rises.</p>
+</section>
+
+<section id="cli">
+<h2>Command line</h2>
+<p>Everything the pages do with accounts and hooks is also available as commands, for scripts and for machines without a browser.</p>
+<div class="scroll"><table>
+  <tr><th>Command</th><th>Does</th></tr>
+  <tr><td><code>hooks new &lt;name&gt;</code></td><td>Creates a hook project</td></tr>
+  <tr><td><code>hooks build</code></td><td>Compiles the hook and checks it against the ledger's rules</td></tr>
+  <tr><td><code>hooks account</code></td><td>Creates an account file and funds it on the testnet</td></tr>
+  <tr><td><code>hooks deploy --hook-on &lt;TYPES&gt;</code></td><td>Builds and installs the hook</td></tr>
+  <tr><td><code>hooks deploy --wasm &lt;file&gt;</code></td><td>Installs a compiled file as it is</td></tr>
+  <tr><td><code>hooks deploy --hash &lt;hash&gt;</code></td><td>Installs a hook already on the ledger</td></tr>
+  <tr><td><code>hooks remove</code></td><td>Removes the hook</td></tr>
+  <tr><td><code>hooks send &lt;kind&gt;</code></td><td>Sends a transaction and shows what hooks did</td></tr>
+  <tr><td><code>hooks submit</code></td><td>Sends a transaction that was signed elsewhere</td></tr>
+  <tr><td><code>hooks serve</code></td><td>Starts these pages</td></tr>
+</table></div>
+<p>To sign outside the tool from the command line, add <code>--unsigned &lt;address&gt; --public-key &lt;hex&gt;</code> to <code>deploy</code>, <code>remove</code> or <code>send</code>. The transaction is written to <code>unsigned.json</code> instead of being sent. Sign its <code>signing_bytes</code>, then:</p>
+<pre><code>hooks submit --signature &lt;hex&gt;</code></pre>
+<p>Add <code>--help</code> to any command for its options. The book in the repository's <code>book</code> folder covers each one, and how to write hooks in Rust.</p>
+</section>
+
+<section id="trouble">
+<h2>When something goes wrong</h2>
+<div class="scroll"><table>
+  <tr><th>You see</th><th>It means</th><th>Do this</th></tr>
+  <tr><td><code>tecHOOK_REJECTED</code></td><td>A hook refused the transaction. This is a hook working, not a fault.</td><td>Read the hook's message. For a policy it starts with the rule's number.</td></tr>
+  <tr><td>"is the account funded?"</td><td>The account does not exist on this network yet.</td><td>Fund it. On the testnet, click <b class="ui">Fund</b> on its card.</td></tr>
+  <tr><td>A request to fund <code>staging</code></td><td>An external account is installing a hook and the code has to be placed first.</td><td>Send XAH to the address shown, then install again.</td></tr>
+  <tr><td><code>temMALFORMED</code> on an install</td><td>The ledger will not take the hook: usually a loop without a guard, or a function besides <code>hook</code> and <code>cbak</code>.</td><td>Fix what the build warned about and compile again.</td></tr>
+  <tr><td><code>invalidTransaction</code> after signing elsewhere</td><td>The signature does not fit the transaction.</td><td>Check the key matches the public key you gave, and the signing rule for its type.</td></tr>
+  <tr><td>"that public key does not belong to that address"</td><td>The public key and address were not from the same account.</td><td>Correct one of them. For an account with a regular key, leave the public key out.</td></tr>
+  <tr><td>"unknown request" in the sign dialog</td><td>The server was restarted, or the request was already used.</td><td>Start the install or transaction again.</td></tr>
+  <tr><td>A signed transaction is refused as too late</td><td>More than about an hour passed, or the account sent something else in between.</td><td>Prepare it again and sign the new bytes.</td></tr>
+  <tr><td>"that is not a WebAssembly file"</td><td>The chosen file is not a compiled hook.</td><td>Choose the <code>.wasm</code> the tool saved.</td></tr>
+  <tr><td>A policy change has no effect</td><td>Rules changed but the hook on the ledger is still the old one, or lists changed without a sync.</td><td><b class="ui">Build and install</b> for rule changes; <b class="ui">Sync lists and switches</b> for lists.</td></tr>
+</table></div>
+</section>
+
+<section id="limits">
+<h2>What it does not do</h2>
+<ul>
+  <li><b>A hook only sees its own account.</b> It can refuse a transaction only when its account is the sender or the destination.</li>
+  <li><b>Most policy rules look at payments.</b> Value also moves by checks, escrows, offers and other types. Use "Allowed transaction types" or "Blocked transaction types" to keep those out.</li>
+  <li><b>Lists check the direct counterparty</b>, not where funds came from before.</li>
+  <li><b>The account's own key holder can always remove the hook.</b> A policy guards against mistakes and outside parties, not against whoever holds that key.</li>
+  <li><b>Volume totals count XAH.</b> Issued-currency payments count towards the number of payments only.</li>
+  <li><b>An approval rule covers one asset.</b> Add one rule per asset, and pair them with "Allowed assets".</li>
+  <li><b>The tool does not hold or import wallet seeds.</b> A real account is used as an external account and signed for outside.</li>
+</ul>
+<p>The compliance chapter of the book lists every limit in full.</p>
+</section>
+</main>
+</div>
+</body>
+</html>

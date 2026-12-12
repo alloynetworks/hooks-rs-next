@@ -25,6 +25,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 const PAGE: &str = include_str!("../web/index.html");
 const COMPLIANCE_PAGE: &str = include_str!("../web/compliance.html");
+const HELP_PAGE: &str = include_str!("../web/help.html");
 
 /// The Monaco editor (MIT, see `web/vendor/monaco/LICENSE`), served under
 /// `/vs/`. Only the files the page needs: the editor, its worker, its icon
@@ -238,6 +239,8 @@ fn route(state: &mut State, request: &mut Request) -> Reply {
         Some(PAGE)
     } else if url == "/compliance" || url.starts_with("/compliance?") {
         Some(COMPLIANCE_PAGE)
+    } else if url == "/help" || url.starts_with("/help?") {
+        Some(HELP_PAGE)
     } else {
         None
     };

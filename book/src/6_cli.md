@@ -240,4 +240,7 @@ The page shows which network the node is on. On mainnet it shows a warning
 and asks before every signed transaction.
 
 The switch at the top of the page leads to the
-[compliance builder](7_compliance.md) and back.
+[compliance builder](7_compliance.md) and to **Help**, a guide to both
+pages by task: accounts, testing, day-to-day policy changes, going to
+mainnet and signing outside the tool. It follows the system's light or
+dark setting, as the other pages do.
