@@ -235,6 +235,7 @@ the keys are unencrypted, in a file only its owner can read.
 |---|---|
 | `--port <n>` | Listen on another port |
 | `--local-node` | Allow a node or faucet on this machine or a private network. Without it the server contacts public addresses only. |
+| `--public` | Serve people you do not know. See below. |
 
 The page shows which network the node is on. On mainnet it shows a warning
 and asks before every signed transaction.
@@ -247,3 +248,76 @@ mainnet and signing outside the tool.
 All three pages follow the system's light or dark setting. The button at
 the top right switches between the two, and the choice is kept in the
 browser for all three.
+
+### Serving it to others
+
+Without `--public` the server is one person's tool: it keeps the accounts'
+keys, and whoever can open the page can use them. Do not put that on the
+internet.
+
+With `--public` the server keeps no account at all:
+
+- **Accounts live in each visitor's browser.** The page sends them along
+  with each request and the server forgets them when it has answered. A key
+  passes through the server's memory when it signs, so serve the site over
+  TLS.
+- **No key signs on mainnet.** When the node is Xahau mainnet the server
+  refuses to sign with a key a visitor sent. A real account is added as an
+  external account and signed for elsewhere. The one exception is the
+  visitor's own `staging` account, which only ever holds the cost of
+  placing a hook's code.
+- **Compiling is limited.** A source file may not contain the words
+  `include`, `include_str`, `include_bytes`, `env`, `option_env`, `asm`,
+  `global_asm`, `naked_asm`, `path`, `link` or `proc_macro`, anywhere, a
+  comment included: they are how a source file makes the compiler read
+  other files. A file is at most 256 KB and a compile is stopped after two
+  minutes.
+- **The browser asks the faucet itself**, so visitors do not share the
+  server's ration.
+
+`--public` cannot be combined with `--local-node`.
+
+The server still listens on 127.0.0.1 only and answers one request at a
+time, so it goes behind a web server that adds TLS, and a long compile or
+transaction holds up the other visitors until it is done. With nginx:
+
+```nginx
+limit_req_zone $binary_remote_addr zone=hooks:10m rate=2r/s;
+
+server {
+    listen 443 ssl;
+    server_name <your-domain>;
+    ssl_certificate     <path-to-certificate>;
+    ssl_certificate_key <path-to-key>;
+
+    location / {
+        limit_req zone=hooks burst=20;
+        proxy_pass http://127.0.0.1:4300;
+        proxy_set_header Host 127.0.0.1:4300;
+        proxy_read_timeout 300s;
+        client_max_body_size 4m;
+    }
+}
+```
+
+`proxy_set_header Host` matters: the server refuses any other host name.
+
+Run the server as a user of its own that owns nothing else, for example
+with systemd:
+
+```ini
+[Service]
+User=<service-user>
+WorkingDirectory=<service-home>
+ExecStart=<path-to>/hooks serve --public --hooks-path <repo-path>/hooks
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=<service-home>
+PrivateTmp=true
+MemoryMax=2G
+```
+
+The list of refused words is a filter, not a sandbox: the service user
+having nothing worth reading is what the safety rests on.

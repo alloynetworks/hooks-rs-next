@@ -303,9 +303,33 @@ const currencyLabel = (c) => !hexCurrency(c) ? c : spelled(c) ? `${spelled(c)} (
 const nameHex = (c) => /^[\x21-\x7e]{4,20}$/.test(c || "") ? ([...c].map((ch) => ch.charCodeAt(0).toString(16)).join("") + "00".repeat(20)).slice(0, 40).toUpperCase() : "";
 const currencyNote = (c) => { c = (c || "").trim(); return nameHex(c) ? `On the ledger: ${nameHex(c)}` : !hexCurrency(c) ? "" : spelled(c) ? `Hex code, reads as ${spelled(c)}.` : "Hex code."; };
 const short = (s, n = 6) => s && s.length > 2 * n + 1 ? s.slice(0, n) + "…" + s.slice(-n) : s;
+/* On a public site the server keeps no accounts: they are this browser's,
+   and go along with each request. On mainnet only the staging account's key
+   is sent; the server would refuse the others anyway. */
+const PUBLIC = "{{public}}" === "true", ACCOUNT_STORE = "hooks-accounts";
+function storedAccounts() {
+  try { const list = JSON.parse(localStorage.getItem(ACCOUNT_STORE)); return Array.isArray(list) ? list : []; } catch (e) { return []; }
+}
+function carriedAccounts() {
+  const list = storedAccounts();
+  if (networkId !== MAINNET) return list;
+  return list.map((a) => a.external || a.name === "staging" ? a : { name: a.name, address: a.address });
+}
+function keepAccounts(list) {
+  // An entry that went out without its key comes back without it.
+  const old = storedAccounts();
+  localStorage.setItem(ACCOUNT_STORE, JSON.stringify(list.map((a) => a.secret || a.external ? a : old.find((o) => o.address === a.address) || a)));
+  accountsKept();
+}
+function accountsKept() { loadAccounts().catch(() => {}); }
 async function rawApi(path, body) {
-  const res = await fetch("/api/" + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Hooks-Token": TOKEN }, body: JSON.stringify(body || {}) });
+  const res = await fetch("/api/" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Hooks-Token": TOKEN },
+    body: JSON.stringify(PUBLIC ? { ...body, accounts: carriedAccounts() } : body || {}),
+  });
   const data = await res.json();
+  if (PUBLIC && data.store) keepAccounts(data.store);
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }

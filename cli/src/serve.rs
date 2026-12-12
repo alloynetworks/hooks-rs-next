@@ -20,7 +20,8 @@ use std::fs;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const PAGE: &str = include_str!("../web/index.html");
@@ -57,10 +58,22 @@ struct State {
     wasm: Option<Vec<u8>>,
     /// Transactions waiting to be signed elsewhere, by request id.
     pending: HashMap<String, Pending>,
+    /// Serving strangers: no account is kept on this machine. The fields
+    /// below describe the request being answered, and only then.
+    public: bool,
+    /// The accounts the request brought along, from the visitor's browser.
+    carried: Vec<Value>,
+    /// Whether answering changed them, so the page has to keep the new list.
+    changed: bool,
+    /// Whether the request's node is Xahau mainnet.
+    mainnet: bool,
+    /// Network IDs already asked for, by node address.
+    networks: HashMap<String, u64>,
 }
 
 /// A transaction handed out to be signed elsewhere.
 struct Pending {
+    made: Instant,
     fee: u64,
     unsigned: Unsigned,
     /// Node and account holding a staged copy of a hook's code, to remove
@@ -71,6 +84,41 @@ struct Pending {
 /// The name of the account that puts a hook's code on the ledger for an
 /// account whose key is held elsewhere.
 const STAGING: &str = "staging";
+
+const MAINNET: u64 = 21337;
+/// A transaction to sign elsewhere is worthless after this long.
+const PENDING_LIFE: Duration = Duration::from_secs(2 * 60 * 60);
+const MAX_PENDING: usize = 2000;
+/// Public mode: how many accounts a request may carry, how large a source
+/// file may be and how long one compile may take.
+const MAX_CARRIED: usize = 64;
+const MAX_SOURCE: usize = 256 * 1024;
+const COMPILE_LIMIT: Duration = Duration::from_secs(120);
+/// Public mode: words a source file may not contain, because they make the
+/// compiler read files of this machine or assemble arbitrary bytes. The
+/// whole text is searched, comments and strings included: telling those
+/// apart here, differently from the compiler, would be a way around it.
+const FORBIDDEN: &[&str] = &[
+    "include",
+    "include_str",
+    "include_bytes",
+    "env",
+    "option_env",
+    "asm",
+    "global_asm",
+    "naked_asm",
+    "path",
+    "link",
+    "proc_macro",
+];
+
+/// The first forbidden word in a source file, as a whole identifier.
+fn forbidden_word(source: &str) -> Option<&'static str> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    source
+        .split(|c: char| !word(c))
+        .find_map(|w| FORBIDDEN.iter().find(|f| **f == w).copied())
+}
 
 /// Whether an address is on the public internet: not this machine, not a
 /// private or link-local network, not a reserved range.
@@ -147,7 +195,7 @@ fn owner_only(path: &Path, mode: u32) -> Result<()> {
     Ok(())
 }
 
-pub fn serve(port: u16, hooks_path: Option<PathBuf>, local_node: bool) -> Result<()> {
+pub fn serve(port: u16, hooks_path: Option<PathBuf>, local_node: bool, public: bool) -> Result<()> {
     let dir = std::env::current_dir()?.join(".hooks-builder");
     fs::create_dir_all(&dir)?;
     // The folder holds secret keys. Files written by an earlier version were
@@ -182,10 +230,29 @@ pub fn serve(port: u16, hooks_path: Option<PathBuf>, local_node: bool) -> Result
         dependency,
         wasm: None,
         pending: HashMap::new(),
+        public,
+        carried: Vec::new(),
+        changed: false,
+        mainnet: false,
+        networks: HashMap::new(),
     };
 
     println!("serving  http://{}", state.host);
     println!("data     {}", state.dir.display());
+    if public {
+        println!("mode     public: no keys are kept here, accounts live in each visitor's browser");
+        // The first build compiles the library, which takes longer than a
+        // visitor's compile is allowed to.
+        let accept = TEMPLATES
+            .iter()
+            .find(|(_, name, _)| *name == "accept")
+            .map(|(_, _, source)| *source)
+            .context("the accept example is missing")?;
+        match build(&state, accept, None)? {
+            Ok(_) => println!("compiler ready"),
+            Err(e) => bail!("the compiler does not work here: {e}"),
+        }
+    }
     println!(
         "nodes    {}",
         if local_node {
@@ -257,11 +324,14 @@ fn route(state: &mut State, request: &mut Request) -> Reply {
         let policy = format!(
             "default-src 'none'; script-src 'self' 'nonce-{nonce}'; \
              style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; \
-             worker-src 'self'; connect-src 'self' ws: wss:; base-uri 'none'; \
-             frame-ancestors 'none'"
+             worker-src 'self'; connect-src 'self' {faucets}ws: wss:; base-uri 'none'; \
+             frame-ancestors 'none'",
+            // A public site lets the browser ask a faucet directly.
+            faucets = if state.public { "https: " } else { "" }
         );
         let page = page
             .replace("{{token}}", &state.token)
+            .replace("{{public}}", if state.public { "true" } else { "false" })
             .replace("{{nonce}}", &nonce);
         return (200, "text/html; charset=utf-8", page.into(), Some(policy));
     }
@@ -292,13 +362,51 @@ fn route(state: &mut State, request: &mut Request) -> Reply {
         Ok(_) => serde_json::from_str(&text).unwrap_or(Value::Null),
         Err(_) => Value::Null,
     };
-    match api(state, &url, &body) {
-        Ok(v) => (200, JSON, v.to_string().into(), None),
-        Err(e) => {
-            let error = json!({ "error": format!("{e:#}") });
-            (400, JSON, error.to_string().into(), None)
+    state.carried.clear();
+    state.changed = false;
+    state.mainnet = false;
+    if state.public {
+        let carried = body["accounts"].as_array().cloned().unwrap_or_default();
+        if carried.len() > MAX_CARRIED {
+            let error = json!({ "error": format!("at most {MAX_CARRIED} accounts") });
+            return (400, JSON, error.to_string().into(), None);
+        }
+        state.carried = carried
+            .into_iter()
+            .filter(|a| a["address"].is_string() && a["name"].is_string())
+            .collect();
+        if let Some(node) = body["rpc"].as_str().filter(|n| n.starts_with("http")) {
+            state.mainnet = network_of(state, node) == Some(MAINNET);
         }
     }
+    // One request must not be able to take the server down for everyone.
+    let outcome =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api(state, &url, &body)));
+    // The page keeps the accounts, so a change goes back with the answer,
+    // also when the answer is an error (a staging account made on the way).
+    let store = (state.public && state.changed).then(|| json!(state.carried));
+    state.carried.clear();
+    let (status, mut answer) = match outcome {
+        Ok(Ok(v)) => (200, v),
+        Ok(Err(e)) => (400, json!({ "error": format!("{e:#}") })),
+        Err(_) => (500, json!({ "error": "the server could not answer that" })),
+    };
+    if let (Some(store), Some(object)) = (store, answer.as_object_mut()) {
+        object.insert("store".into(), store);
+    }
+    (status, JSON, answer.to_string().into(), None)
+}
+
+/// The network a node says it is on. Asked once per node address.
+fn network_of(state: &mut State, node: &str) -> Option<u64> {
+    if let Some(id) = state.networks.get(node) {
+        return Some(*id);
+    }
+    let id = rpc(node, "server_info", json!({})).ok()?["info"]["network_id"].as_u64()?;
+    if state.networks.len() < 1000 {
+        state.networks.insert(node.to_string(), id);
+    }
+    Some(id)
 }
 
 fn text<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
@@ -331,6 +439,7 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             "accounts": public_accounts(state)?,
             "transaction_types": xrpl::TRANSACTION_TYPES.iter().map(|(n, _)| n).collect::<Vec<_>>(),
             "compiled": state.wasm.as_ref().map(Vec::len),
+            "public": state.public,
         })),
         "/api/compile" => compile(state, text(body, "source")?),
         "/api/wasm/inspect" => {
@@ -515,10 +624,11 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 Some(h) => Some(hex::decode(h).context("the compiled hook is hex")?),
                 None => None,
             };
-            let wasm = sent
-                .as_ref()
-                .or(state.wasm.as_ref())
-                .context("compile a hook first")?;
+            let wasm = match sent {
+                Some(sent) => sent,
+                None => state.wasm.clone().context("compile a hook first")?,
+            };
+            let wasm = &wasm;
             let rpc_url = text(body, "rpc")?;
             let account = find_signer(state, text(body, "address")?)?;
             let types: Vec<String> = body["hook_on"]
@@ -1016,20 +1126,28 @@ fn accounts_file(state: &State) -> PathBuf {
 }
 
 fn load_accounts(state: &State) -> Result<Vec<Value>> {
+    if state.public {
+        return Ok(state.carried.clone());
+    }
     match fs::read_to_string(accounts_file(state)) {
         Ok(text) => Ok(serde_json::from_str(&text)?),
         Err(_) => Ok(Vec::new()),
     }
 }
 
-fn save_accounts(state: &State, accounts: &[Value]) -> Result<()> {
+fn save_accounts(state: &mut State, accounts: &[Value]) -> Result<()> {
+    if state.public {
+        state.carried = accounts.to_vec();
+        state.changed = true;
+        return Ok(());
+    }
     write_private(
         &accounts_file(state),
         &(serde_json::to_string_pretty(accounts)? + "\n"),
     )
 }
 
-/// Names and addresses only: secrets never leave the server.
+/// Names and addresses only: a key kept on this machine never leaves it.
 fn public_accounts(state: &State) -> Result<Vec<Value>> {
     Ok(load_accounts(state)?
         .iter()
@@ -1037,7 +1155,7 @@ fn public_accounts(state: &State) -> Result<Vec<Value>> {
         .collect())
 }
 
-fn add_account(state: &State, name: &str, account: &xrpl::Account) -> Result<Value> {
+fn add_account(state: &mut State, name: &str, account: &xrpl::Account) -> Result<Value> {
     let mut accounts = load_accounts(state)?;
     if accounts.iter().any(|a| a["address"] == account.address()) {
         bail!("that account is already in the list");
@@ -1074,12 +1192,17 @@ fn find_signer(state: &State, address: &str) -> Result<Signer> {
         return crate::external_signer(address, entry["public_key"].as_str())?
             .context("unknown account");
     }
+    if state.public && state.mainnet {
+        bail!(
+            "this is a public site and the node is Xahau mainnet: it does not sign with a key there. Add the account as an external account and sign elsewhere"
+        );
+    }
     Ok(Signer::Key(find_account(state, address)?))
 }
 
 /// The account that puts a hook's code on the ledger for an account that
 /// is signed for elsewhere. It is created on first use and has to be funded.
-fn staging_account(state: &State, rpc_url: &str) -> Result<xrpl::Account> {
+fn staging_account(state: &mut State, rpc_url: &str) -> Result<xrpl::Account> {
     let accounts = load_accounts(state)?;
     let account = match accounts
         .iter()
@@ -1135,9 +1258,14 @@ fn request(
             "last_ledger": unsigned.last_ledger,
         },
     });
+    state.pending.retain(|_, p| p.made.elapsed() < PENDING_LIFE);
+    if state.pending.len() >= MAX_PENDING {
+        bail!("too many transactions are waiting to be signed; try again later");
+    }
     state.pending.insert(
         id,
         Pending {
+            made: Instant::now(),
             fee,
             unsigned,
             staged,
@@ -1171,7 +1299,12 @@ fn write_if_changed(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-fn compile(state: &mut State, source: &str) -> Result<Value> {
+/// Runs cargo on a source file. `Ok(Err(..))` is a refusal to build it.
+fn build(
+    state: &State,
+    source: &str,
+    limit: Option<Duration>,
+) -> Result<std::result::Result<std::process::Output, String>> {
     let project = state.dir.join("project");
     write_if_changed(
         &project.join("Cargo.toml"),
@@ -1189,7 +1322,8 @@ fn compile(state: &mut State, source: &str) -> Result<Value> {
     )?;
     write_if_changed(&project.join("src/lib.rs"), source)?;
 
-    let output = Command::new("cargo")
+    let mut cargo = Command::new("cargo");
+    cargo
         .args([
             "build",
             "--release",
@@ -1197,9 +1331,73 @@ fn compile(state: &mut State, source: &str) -> Result<Value> {
             TARGET,
             "--message-format=json",
         ])
-        .current_dir(&project)
-        .output()
+        .current_dir(&project);
+    let Some(limit) = limit else {
+        return Ok(Ok(cargo.output().context("could not run cargo")?));
+    };
+    // With a limit, cargo and the compilers it starts form one group, so
+    // that all of them can be stopped together.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cargo, 0);
+    let mut child = cargo
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("could not run cargo")?;
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            bytes
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().expect("piped")));
+    let stderr = drain(Box::new(child.stderr.take().expect("piped")));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > limit {
+            #[cfg(unix)]
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(Err(format!(
+                "compiling took longer than {} seconds and was stopped",
+                limit.as_secs()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    Ok(Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    }))
+}
+
+fn compile(state: &mut State, source: &str) -> Result<Value> {
+    let refused = |summary: String| json!({ "ok": false, "diagnostics": [], "summary": summary });
+    if state.public {
+        if source.len() > MAX_SOURCE {
+            return Ok(refused(format!(
+                "a source file is at most {MAX_SOURCE} bytes here"
+            )));
+        }
+        if let Some(word) = forbidden_word(source) {
+            return Ok(refused(format!(
+                "this public site does not compile a file containing the word `{word}`, even in a comment or a string: it can make the compiler read this machine's files"
+            )));
+        }
+    }
+    let output = match build(state, source, state.public.then_some(COMPILE_LIMIT))? {
+        Ok(output) => output,
+        Err(why) => return Ok(refused(why)),
+    };
+    let project = state.dir.join("project");
 
     let mut diagnostics = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -1255,13 +1453,35 @@ fn compile(state: &mut State, source: &str) -> Result<Value> {
         "warnings": report.warnings(),
         "wasm": hex::encode(&cleaned),
     });
-    state.wasm = Some(cleaned);
+    // The last build is kept for the pages of one user, never for strangers.
+    state.wasm = (!state.public).then_some(cleaned);
     Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_public;
+    use super::{forbidden_word, is_public};
+
+    #[test]
+    fn file_reading_words_are_found() {
+        for source in [
+            "const K: &str = include_str!(\"/etc/passwd\");",
+            "macro_rules! m { ($i:ident) => { $i!(\"x\") } } m!(include_bytes);",
+            "#[path = \"/tmp/x.rs\"] mod x;",
+            "#[cfg_attr(all(), path=\"x\")] mod y;",
+            "let k = env ! (\"HOME\");",
+            "core::arch::global_asm!(\".incbin \\\"x\\\"\");",
+            "r#include_str!(\"x\")",
+        ] {
+            assert!(forbidden_word(source).is_some(), "{source}");
+        }
+        for source in [
+            "let environment = 1; let included = 2; let pathway = 3;",
+            "hooks_rs_next::prelude::*; fn hook() {}",
+        ] {
+            assert_eq!(forbidden_word(source), None, "{source}");
+        }
+    }
 
     #[test]
     fn private_addresses_are_refused() {

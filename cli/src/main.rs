@@ -215,6 +215,11 @@ enum Cmd {
         /// Allow a node or faucet on this machine or a private network
         #[arg(long)]
         local_node: bool,
+        /// Serve strangers: keep no keys on this machine. Accounts live in
+        /// each visitor's browser, keys are refused on mainnet, and
+        /// compiling is limited
+        #[arg(long, conflicts_with = "local_node")]
+        public: bool,
     },
 }
 
@@ -446,7 +451,8 @@ fn run(cmd: Cmd, account_file: &Path, external: Option<Signer>, out: &Path) -> R
             port,
             hooks_path,
             local_node,
-        } => serve::serve(port, hooks_path, local_node),
+            public,
+        } => serve::serve(port, hooks_path, local_node, public),
     }
 }
 

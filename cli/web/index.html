@@ -377,6 +377,7 @@ try { const t = localStorage.getItem("hooks-theme"); if (t === "light" || t === 
     <div class="view" id="v-accounts">
       <div class="scroll">
         <div style="display:flex; gap:6px; margin-bottom:10px"><button class="btn small" data-act="create">Create account</button><button class="btn small" data-act="import">Import</button><button class="btn small" data-act="external" title="An account whose key is held elsewhere: you sign its transactions outside this tool">Add external account</button></div>
+        <p id="public-note" class="hint" hidden>This is a public site. These accounts are kept in this browser only, and a key travels to the server with each transaction it signs. Use them for testing. On mainnet, add an external account and sign elsewhere.</p>
         <div id="account-list"></div>
       </div>
     </div>
@@ -435,13 +436,36 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const store = (k, v) => v === undefined ? localStorage.getItem("hooks-rs:" + k) : localStorage.setItem("hooks-rs:" + k, v);
 let accounts = [], details = {}, lastWasm = null, builtFile = null, builtSource = null, editor = null, monacoApi = null, templates = [];
 
+/* On a public site the server keeps no accounts: they are this browser's,
+   and go along with each request. On mainnet only the staging account's key
+   is sent; the server would refuse the others anyway. */
+const PUBLIC = "{{public}}" === "true", ACCOUNT_STORE = "hooks-accounts";
+function storedAccounts() {
+  try { const list = JSON.parse(localStorage.getItem(ACCOUNT_STORE)); return Array.isArray(list) ? list : []; } catch (e) { return []; }
+}
+function carriedAccounts() {
+  const list = storedAccounts();
+  if (networkId !== MAINNET) return list;
+  return list.map((a) => a.external || a.name === "staging" ? a : { name: a.name, address: a.address });
+}
+function keepAccounts(list) {
+  // An entry that went out without its key comes back without it.
+  const old = storedAccounts();
+  localStorage.setItem(ACCOUNT_STORE, JSON.stringify(list.map((a) => a.secret || a.external ? a : old.find((o) => o.address === a.address) || a)));
+  accountsKept();
+}
+function accountsKept() {
+  accounts = storedAccounts().map((a) => ({ name: a.name, address: a.address, external: a.external === true }));
+  renderAccounts();
+}
 async function rawApi(path, body) {
   const res = await fetch("/api/" + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Hooks-Token": TOKEN },
-    body: JSON.stringify(body || {}),
+    body: JSON.stringify(PUBLIC ? { ...body, accounts: carriedAccounts() } : body || {}),
   });
   const data = await res.json();
+  if (PUBLIC && data.store) keepAccounts(data.store);
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
@@ -921,7 +945,14 @@ const refreshAddress = (address) => { const a = accounts.find((x) => x.address =
 async function fund(a) {
   status(`Asking the faucet to fund ${a.name}`, "busy");
   try {
-    const r = await api("accounts/fund", { faucet: faucet(), address: a.address });
+    // On a public site the browser asks the faucet itself where the faucet
+    // allows it: faucets ration by address, and the server's is shared.
+    let r = null;
+    if (PUBLIC) {
+      try { r = { response: await (await fetch(faucet(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ destination: a.address }) })).text() }; }
+      catch (e) { r = null; }
+    }
+    if (!r) r = await api("accounts/fund", { faucet: faucet(), address: a.address });
     log("buildlog", `[${stamp()}] faucet for ${a.name}: ` + (r.response.trim() || "request accepted"), "dim");
     status(`Faucet answered for ${a.name}`, "ok");
     setTimeout(() => refresh(a), 5000);
@@ -935,10 +966,10 @@ async function removeHook(a, k) {
   } catch (e) { status(e.message, "err"); }
 }
 async function remove(a) {
-  if (!await ask(`Remove ${a.name}?`, { note: "Its secret key is deleted from this machine. The account stays on the ledger.", ok: "Remove account" })) return;
+  if (!await ask(`Remove ${a.name}?`, { note: `Its secret key is deleted from this ${PUBLIC ? "browser" : "machine"}. The account stays on the ledger.`, ok: "Remove account" })) return;
   accounts = (await api("accounts/remove", { address: a.address })).accounts;
   renderAccounts();
-  status(`${a.name} removed from this machine`, "ok");
+  status(`${a.name} removed from this ${PUBLIC ? "browser" : "machine"}`, "ok");
 }
 document.querySelectorAll("[data-act]").forEach((b) => b.onclick = () => working(b, async () => {
   const act = b.dataset.act, creating = act === "create";
@@ -1264,6 +1295,10 @@ addEventListener("keydown", (e) => {
 (async () => {
   const state = await api("state");
   accounts = state.accounts; templates = state.templates;
+  if (PUBLIC) {
+    $("public-note").hidden = false;
+    $("mainnet").textContent = "This node is Xahau mainnet. Transactions here spend real XAH. This public site does not sign with a key on mainnet: add your account as an external account and sign elsewhere.";
+  }
   try { files = JSON.parse(store("files") || "[]"); } catch (e) { files = []; }
   if (!files.length) files = [{ name: store("name") || templates[0].name, source: store("source") || templates[0].source }];
   active = Math.min(Number(store("active")) || 0, files.length - 1);

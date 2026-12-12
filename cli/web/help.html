@@ -146,6 +146,7 @@ try { const t = localStorage.getItem("hooks-theme"); if (t === "light" || t === 
   <tr><td><b class="ui">Add external account</b></td><td>An existing account, by address. No key is asked for.</td><td>Wherever you keep it. You sign each transaction yourself: see <a href="#sign">Signing outside the tool</a>.</td></tr>
 </table></div>
 <p>Keys the tool holds are kept in <code>.hooks-builder/accounts.json</code> beside the server, readable only by you, and never sent to the page. Use created accounts for testing and external accounts for anything real.</p>
+<p>On a public site (one started with <code>hooks serve --public</code>) the server keeps no accounts. They live in your browser only, clearing the browser's data removes them, and no key signs on mainnet: a real account is added as an external account.</p>
 <p>One more account can appear in the list by itself: <code>staging</code>. It pays for putting a hook's code on the ledger on behalf of an external account, and is explained under <a href="#mainnet">Going to mainnet</a>.</p>
 </section>
 

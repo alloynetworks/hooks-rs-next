@@ -376,7 +376,7 @@ pub extern "C" fn hook(_: u32) -> i64 {
     }
 
     // ---- Quorum reached: prepare the transaction and emit it ---------------
-    // Both modes load the proposal from state, so there is one code path from
+    // Both modes load the proposal from state, so the code is the same from
     // here on.
     tx_len = match state::get(&id, &mut tx_blob[..]) {
         Ok(n) => n.min(WORK_SIZE),

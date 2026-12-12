@@ -181,7 +181,9 @@ Account keys are stored unencrypted, in files only their owner can read
 (mode 600; the CLI's `account.json` likewise). The server sends node and
 faucet requests to public addresses only and follows no redirects, so the
 page cannot be used to reach services on this machine or the local network;
-`hooks serve --local-node` lifts that for a node you run yourself. The page
+`hooks serve --local-node` lifts that for a node you run yourself.
+`hooks serve --public` is for a site others use: it keeps no keys, see the
+book's CLI chapter. The page
 shows which network the node is on and, on mainnet, shows a warning and asks
 before every signed transaction.
 
