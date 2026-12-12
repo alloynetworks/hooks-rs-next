@@ -269,8 +269,8 @@ With `--public` the server keeps no account at all:
   placing a hook's code.
 - **Compiling is limited.** A source file may not contain the words
   `include`, `include_str`, `include_bytes`, `env`, `option_env`, `asm`,
-  `global_asm`, `naked_asm`, `path`, `link` or `proc_macro`, anywhere, a
-  comment included: they are how a source file makes the compiler read
+  `global_asm`, `naked_asm`, `path`, `link`, `proc_macro` or
+  `debugger_visualizer`, anywhere, a comment included: they are how a source file makes the compiler read
   other files. A file is at most 256 KB and a compile is stopped after two
   minutes.
 - **The browser asks the faucet itself**, so visitors do not share the

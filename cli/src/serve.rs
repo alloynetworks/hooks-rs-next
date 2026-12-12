@@ -192,6 +192,7 @@ const FORBIDDEN: &[&str] = &[
     "path",
     "link",
     "proc_macro",
+    "debugger_visualizer",
 ];
 
 /// The first forbidden word in a source file, as a whole identifier.
@@ -1623,6 +1624,7 @@ mod tests {
             "let k = env ! (\"HOME\");",
             "core::arch::global_asm!(\".incbin \\\"x\\\"\");",
             "r#include_str!(\"x\")",
+            "#![debugger_visualizer(gdb_script_file = \"/etc/passwd\")]",
         ] {
             assert!(forbidden_word(source).is_some(), "{source}");
         }
