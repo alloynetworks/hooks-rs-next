@@ -115,8 +115,11 @@ enum Cmd {
         collect: bool,
         /// Install the hook that is already on the ledger under this hash,
         /// instead of building and sending code
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["example", "wasm"])]
         hash: Option<String>,
+        /// Install this compiled hook file as it is, instead of building one
+        #[arg(long, value_name = "FILE", conflicts_with = "example")]
+        wasm: Option<PathBuf>,
     },
     /// Remove the hook at a position in the account's hook chain
     Remove {
@@ -268,6 +271,7 @@ fn run(cmd: Cmd, account_file: &Path, external: Option<Signer>, out: &Path) -> R
             grants,
             collect,
             hash,
+            wasm,
         } => {
             let grants = grants
                 .iter()
@@ -306,6 +310,7 @@ fn run(cmd: Cmd, account_file: &Path, external: Option<Signer>, out: &Path) -> R
                 &options,
                 &rpc,
                 example.as_deref(),
+                wasm.as_deref(),
                 out,
             )
         }
@@ -1059,6 +1064,7 @@ fn deploy(
     options: &HookOptions,
     url: &str,
     example: Option<&str>,
+    wasm_file: Option<&Path>,
     out: &Path,
 ) -> Result<()> {
     println!("account  {}", signer.address());
@@ -1070,7 +1076,10 @@ fn deploy(
     if options.hash.is_some() {
         return sent(sign_hook(url, signer, &[], options, out, None)?);
     }
-    let wasm = fs::read(build(example)?)?;
+    let wasm = match wasm_file {
+        Some(file) => read_hook(file)?,
+        None => fs::read(build(example)?)?,
+    };
     let Signer::External { .. } = signer else {
         return sent(sign_hook(url, signer, &wasm, options, out, None)?);
     };
@@ -1093,6 +1102,34 @@ fn deploy(
     // The staged copy stays until `hooks submit` has sent the install.
     let staged = staging.address();
     sent(sign_hook(url, signer, &[], &by_hash, out, Some(&staged))?)
+}
+
+/// Reads a compiled hook to install as it is: the bytes are not changed, so
+/// its hash stays the one its author published. The ledger's rules are
+/// checked first, since a refused install still costs the fee.
+fn read_hook(file: &Path) -> Result<Vec<u8>> {
+    let bytes = fs::read(file).with_context(|| format!("could not read {}", file.display()))?;
+    if !bytes.starts_with(b"\0asm") {
+        bail!("{} is not a WebAssembly file", file.display());
+    }
+    let (_, report) = wasm::clean(&bytes)
+        .with_context(|| format!("{} is not a hook the ledger would take", file.display()))?;
+    println!("hook     {} ({} bytes)", file.display(), bytes.len());
+    println!("hash     {}", hex::encode_upper(hook_hash(&bytes)));
+    println!(
+        "code     {} functions, {} loops, nesting depth {}, worst-case count {}",
+        report.functions, report.loops, report.max_depth, report.worst_case
+    );
+    for warning in report.warnings() {
+        println!("warning  {warning}");
+    }
+    if !report.dropped_exports.is_empty() {
+        println!(
+            "warning  the file exports more than a hook may ({}): the ledger may refuse it",
+            report.dropped_exports.join(" ")
+        );
+    }
+    Ok(bytes)
 }
 
 fn clone_options(o: &HookOptions) -> HookOptions {

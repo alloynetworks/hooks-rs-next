@@ -46,6 +46,7 @@ hooks deploy --hook-on PAYMENT,INVOKE
 | `--rpc` | `https://xahau-test.net` | JSON-RPC endpoint of a node |
 | `--fee` | asked from the node | Fee in drops |
 | `--example` | | Deploy an example instead of the library |
+| `--wasm <file>` | | Install this compiled hook as it is, for example one downloaded from the web interface. Nothing is built, and the file's hash is printed |
 | `--hash <64 hex digits>` | | Install the hook already on the ledger under this hash; nothing is built or sent as code |
 | `--collect` | | Install with the collect flag, so the hook also runs on transactions that only touch the account, such as its Cron |
 
