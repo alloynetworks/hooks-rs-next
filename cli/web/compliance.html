@@ -288,11 +288,53 @@ const currencyLabel = (c) => !hexCurrency(c) ? c : spelled(c) ? `${spelled(c)} (
 const nameHex = (c) => /^[\x21-\x7e]{4,20}$/.test(c || "") ? ([...c].map((ch) => ch.charCodeAt(0).toString(16)).join("") + "00".repeat(20)).slice(0, 40).toUpperCase() : "";
 const currencyNote = (c) => { c = (c || "").trim(); return nameHex(c) ? `On the ledger: ${nameHex(c)}` : !hexCurrency(c) ? "" : spelled(c) ? `Hex code, reads as ${spelled(c)}.` : "Hex code."; };
 const short = (s, n = 6) => s && s.length > 2 * n + 1 ? s.slice(0, n) + "…" + s.slice(-n) : s;
-async function api(path, body) {
+async function rawApi(path, body) {
   const res = await fetch("/api/" + path, { method: "POST", headers: { "Content-Type": "application/json", "X-Hooks-Token": TOKEN }, body: JSON.stringify(body || {}) });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
+}
+/* ---------- signing elsewhere ---------- */
+/* For an account whose key is held elsewhere the server answers with the
+   unsigned transaction instead of a result. The page shows what to sign and
+   takes the signature, or the whole signed transaction, back to the server. */
+async function api(path, body) {
+  const data = await rawApi(path, body);
+  return data && data.external ? signElsewhere(data.external, body) : data;
+}
+function signElsewhere(x, body) {
+  const make = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+  const area = (value, readOnly) => Object.assign(make("textarea", { value, readOnly, rows: readOnly ? 4 : 3, spellcheck: false }), { style: "width:100%; box-sizing:border-box; font:11px ui-monospace,monospace; word-break:break-all;" });
+  const copy = (text) => make("button", { type: "button", className: "btn small", textContent: "Copy", onclick: (e) => navigator.clipboard.writeText(text).then(() => { e.target.textContent = "Copied"; }) });
+  const bytes = !!x.signing_bytes;
+  const back = area("", false), note = make("p", { style: "color:#c33; min-height:1em; margin:6px 0;" });
+  const cancel = make("button", { type: "button", className: "btn", textContent: "Cancel" });
+  const send = make("button", { type: "button", className: "btn primary", textContent: "Submit" });
+  const box = make("dialog", {},
+    make("h3", { textContent: "Sign elsewhere" }),
+    make("p", { textContent: `${x.what || "This transaction"}, from ${x.account}. Its key is not held here. Valid until ledger ${x.last_ledger}, about an hour.` }),
+    make("label", {}, bytes ? "Bytes to sign (hex). An ed25519 key signs the bytes; a secp256k1 key signs the first half of their SHA-512." : "Unsigned transaction (hex). Sign it with the account's wallet or signing tool."),
+    area(bytes ? x.signing_bytes : x.unsigned_blob, true), copy(bytes ? x.signing_bytes : x.unsigned_blob),
+    make("label", { style: "display:block; margin-top:10px" }, bytes ? "Signature (hex), or the whole signed transaction" : "Signed transaction (hex)"),
+    back, note, make("div", { style: "display:flex; gap:8px; justify-content:flex-end" }, cancel, send));
+  box.style.cssText = "width:min(560px, 92vw); border:1px solid #8884; border-radius:8px; padding:16px;";
+  document.body.append(box);
+  box.showModal();
+  return new Promise((resolve, reject) => {
+    const close = () => { box.close(); box.remove(); };
+    const stop = () => { rawApi("external/forget", { id: x.id }).catch(() => {}); close(); reject(new Error("Not sent: the transaction was not signed.")); };
+    cancel.onclick = stop;
+    box.addEventListener("cancel", (e) => { e.preventDefault(); stop(); });
+    send.onclick = async () => {
+      const text = back.value.replace(/\s+/g, "");
+      if (!/^[0-9a-fA-F]+$/.test(text)) { note.textContent = "Paste hex."; return; }
+      // A signature is short; a signed transaction is longer than what was handed out.
+      const whole = !bytes || text.length > 200;
+      send.disabled = true; note.textContent = "";
+      try { const answer = await rawApi("external/submit", { id: x.id, rpc: (body && body.rpc) || "", [whole ? "signed_blob" : "signature"]: text }); close(); resolve(answer); }
+      catch (e) { note.textContent = e.message; send.disabled = false; }
+    };
+  });
 }
 function status(text, kind = "") { const s = $("status"); s.textContent = text; s.className = kind; }
 async function working(button, work) {

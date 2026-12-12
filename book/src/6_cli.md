@@ -9,6 +9,7 @@
 | `hooks deploy --hook-on <types>` | Builds and installs the hook |
 | `hooks remove` | Removes an installed hook |
 | `hooks send <kind>` | Sends a transaction and shows what hooks did |
+| `hooks submit` | Sends a transaction that was exported and signed elsewhere |
 | `hooks serve` | Starts the web interface |
 
 `--account-file <path>` selects the key file for any command (default
@@ -45,6 +46,7 @@ hooks deploy --hook-on PAYMENT,INVOKE
 | `--rpc` | `https://xahau-test.net` | JSON-RPC endpoint of a node |
 | `--fee` | asked from the node | Fee in drops |
 | `--example` | | Deploy an example instead of the library |
+| `--hash <64 hex digits>` | | Install the hook already on the ledger under this hash; nothing is built or sent as code |
 | `--collect` | | Install with the collect flag, so the hook also runs on transactions that only touch the account, such as its Cron |
 
 Deploying sends a SetHook transaction that replaces the hook at the chosen
@@ -54,6 +56,73 @@ there.
 The ledger refuses a hook that `hooks build` warns about: on the testnet a
 loop whose guard is not at its start, and any function besides `hook` and
 `cbak`, each made the SetHook fail with `temMALFORMED`.
+
+## Signing elsewhere
+
+An account's key does not have to be on this machine. With
+`--unsigned <address>`, `deploy`, `remove` and `send` build the
+transaction, ask the node for its fee, and write it to a file instead of
+signing it. You sign it with whatever holds the key, and `hooks submit`
+sends the result. Nothing but the Xahau node is contacted.
+
+1. Export the transaction:
+
+```bash
+hooks --unsigned <address> --public-key <hex> send account-set --set-flag 11
+```
+
+2. Sign the `signing_bytes` in `unsigned.json` with the key. An ed25519 key
+   signs the bytes themselves; a secp256k1 key signs the first half of
+   their SHA-512.
+3. Submit the signature:
+
+```bash
+hooks submit --signature <hex>
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--unsigned <address>` | The account the transaction is from |
+| `--public-key <hex>` | The key that will sign, 33 bytes as 66 hex digits (`ED` and the key for ed25519). It goes into the transaction, so the file can give the exact bytes to sign |
+| `--out <file>` | Where to write, `unsigned.json` by default |
+
+Without `--public-key` the file holds only `unsigned_blob`, the
+transaction for a wallet or signing tool that fills in the key itself.
+Bring the whole signed transaction back with
+`hooks submit --signed-blob <hex>`. The transaction stays valid for 900
+ledgers, about an hour; it also names the account's next sequence number,
+so send nothing else from the account in between.
+
+### Installing a hook
+
+A transaction carrying a hook's code is large, and the code costs 500
+drops per byte. For an account signed elsewhere the code is put on the
+ledger by another account first, and the account installs it by its hash
+in a transaction of a few dozen bytes:
+
+```bash
+hooks --unsigned <address> --public-key <hex> deploy --hook-on PAYMENT,INVOKE
+```
+
+1. The account in the account file, the staging account, installs the
+   code on itself, where it fires on nothing, and pays for it.
+2. The install by hash is written to `unsigned.json` for you to sign.
+3. `hooks submit` sends it and then removes the staging account's copy.
+   The code stays on the ledger for as long as one account has the hook.
+
+The staging account needs funds on the same network and holds nothing
+else, so use a fresh one. Every ledger keeps its own code: a hook tested
+on the testnet still needs this once on mainnet. The hash is the first
+half of the SHA-512 of the compiled hook, the same on every network, so
+comparing it with the hash tested on the testnet shows the same code went
+live. `hooks deploy --hash <hash>` installs a hook that is already on the
+ledger, with either kind of signer.
+
+In the web interface, **Add external account** on the Accounts tab adds an
+account by address, with its public key if you have it. Everything sent
+from it opens a dialog with what to sign and a field for the signature.
+Installing a hook on it stages the code from the account named `staging`,
+which is created on first use and has to be funded.
 
 ## send
 

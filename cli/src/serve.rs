@@ -9,11 +9,13 @@
 //! Content-Security-Policy refuses anything the server did not send.
 
 use crate::{
-    agent, chain, compliance, hex_or_text, hook_fee, namespace_bytes, quote_fee, rpc, set_agent,
-    set_hook, submit, wasm, write_private, xrpl, HookOptions, TARGET,
+    agent, chain, compliance, hex_or_text, hook_fee, namespace_bytes, prepare_hook, quote_fee, rpc,
+    set_agent, stage, submit, unstage, wasm, write_private, xrpl, HookOptions, Prepared, Signer,
+    Unsigned, TARGET,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -52,7 +54,22 @@ struct State {
     host: String,
     dependency: String,
     wasm: Option<Vec<u8>>,
+    /// Transactions waiting to be signed elsewhere, by request id.
+    pending: HashMap<String, Pending>,
 }
+
+/// A transaction handed out to be signed elsewhere.
+struct Pending {
+    fee: u64,
+    unsigned: Unsigned,
+    /// Node and account holding a staged copy of a hook's code, to remove
+    /// once the request is answered either way.
+    staged: Option<(String, String)>,
+}
+
+/// The name of the account that puts a hook's code on the ledger for an
+/// account whose key is held elsewhere.
+const STAGING: &str = "staging";
 
 /// Whether an address is on the public internet: not this machine, not a
 /// private or link-local network, not a reserved range.
@@ -163,6 +180,7 @@ pub fn serve(port: u16, hooks_path: Option<PathBuf>, local_node: bool) -> Result
         host,
         dependency,
         wasm: None,
+        pending: HashMap::new(),
     };
 
     println!("serving  http://{}", state.host);
@@ -327,6 +345,81 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             save_accounts(state, &accounts)?;
             Ok(json!({ "accounts": public_accounts(state)? }))
         }
+        "/api/accounts/external" => {
+            // An account whose key is held elsewhere: its address is kept,
+            // and its public key if the signer signs bytes.
+            let address = text(body, "address")?.trim();
+            let key = body["public_key"].as_str().map(str::trim).unwrap_or("");
+            let signer = crate::external_signer(address, Some(key))?;
+            if let Some(Signer::External { id, key: Some(key) }) = &signer {
+                if xrpl::account_of(key) != *id {
+                    bail!(
+                        "that public key does not belong to that address. For an account \
+                         that signs with a regular key, leave the public key out"
+                    );
+                }
+            }
+            let mut accounts = load_accounts(state)?;
+            if accounts.iter().any(|a| a["address"] == address) {
+                bail!("that account is already in the list");
+            }
+            accounts.push(json!({
+                "name": text(body, "name")?,
+                "address": address,
+                "external": true,
+                "public_key": key.to_uppercase(),
+            }));
+            save_accounts(state, &accounts)?;
+            Ok(json!({ "accounts": public_accounts(state)? }))
+        }
+        "/api/external/submit" => {
+            // The signature, or the whole signed transaction, came back.
+            let id = text(body, "id")?;
+            let pending = state.pending.get(id).context("unknown request")?;
+            let opt = |key: &str| body[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let blob = match (opt("signed_blob"), opt("signature")) {
+                (Some(blob), _) => {
+                    hex::decode(blob).context("the signed transaction is hex")?;
+                    blob.to_uppercase()
+                }
+                (None, Some(signature)) => pending.unsigned.with_signature(signature)?,
+                (None, None) => bail!("paste the signature or the signed transaction"),
+            };
+            let result = submit(text(body, "rpc")?, &blob)?;
+            let code = result["engine_result"].as_str().unwrap_or("");
+            // A transaction the node did not take can be signed again.
+            if !(code == "tesSUCCESS" || code.starts_with("tec") || code.starts_with("ter")) {
+                bail!(
+                    "the node refused it: {code} {}",
+                    result["engine_result_message"].as_str().unwrap_or("")
+                );
+            }
+            let pending = state.pending.remove(id).expect("looked up above");
+            let mut answer = json!({ "fee": pending.fee, "result": summary(&result) });
+            // The staged copy of the code has served once the install is in
+            // a ledger.
+            if let Some((rpc_url, staging)) = pending.staged {
+                if let Some(hash) = answer["result"]["hash"].as_str() {
+                    let _ = crate::wait_validated(&rpc_url, hash, 40);
+                }
+                let removed = find_account(state, &staging).and_then(|a| unstage(&rpc_url, &a));
+                answer["staged"] = json!({
+                    "account": staging,
+                    "removed": removed.is_ok(),
+                    "error": removed.err().map(|e| format!("{e:#}")),
+                });
+            }
+            Ok(answer)
+        }
+        "/api/external/forget" => {
+            // The page gave up: drop the request and the staged code.
+            if let Some(pending) = state.pending.remove(text(body, "id")?) {
+                if let Some((rpc_url, staging)) = pending.staged {
+                    let _ = find_account(state, &staging).and_then(|a| unstage(&rpc_url, &a));
+                }
+            }
+            Ok(json!({}))
+        }
         "/api/accounts/fund" => {
             let response = agent()
                 .post(text(body, "faucet")?)
@@ -397,7 +490,8 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 .as_ref()
                 .or(state.wasm.as_ref())
                 .context("compile a hook first")?;
-            let account = find_account(state, text(body, "address")?)?;
+            let rpc_url = text(body, "rpc")?;
+            let account = find_signer(state, text(body, "address")?)?;
             let types: Vec<String> = body["hook_on"]
                 .as_array()
                 .map(|a| {
@@ -433,6 +527,7 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                     .collect::<Result<_>>()?,
                 delete: false,
                 collect: body["collect"] == true,
+                hash: None,
             };
             if options.position > 9 {
                 bail!("position is 0 to 9");
@@ -443,14 +538,44 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                     fee: None,
                     ..options
                 };
-                let fee = hook_fee(text(body, "rpc")?, &account, wasm, &options)?;
+                let fee = hook_fee(rpc_url, &account, wasm, &options)?;
                 return Ok(json!({ "fee": fee, "bytes": wasm.len() }));
             }
-            let (fee, result) = set_hook(text(body, "rpc")?, &account, wasm, &options)?;
-            Ok(json!({ "fee": fee, "result": summary(&result) }))
+            if let Signer::Key(_) = account {
+                let (fee, prepared) = prepare_hook(rpc_url, &account, wasm, &options)?;
+                return send_or_request(state, rpc_url, &account, fee, prepared, "");
+            }
+            // A signer elsewhere gets a small transaction, not one carrying
+            // code: the staging account puts the code on the ledger, and
+            // the other account installs it by hash.
+            let staging = staging_account(state, rpc_url)?;
+            let hash = stage(rpc_url, &staging, wasm)?;
+            let by_hash = HookOptions {
+                hash: Some(hash),
+                fee: None,
+                ..options
+            };
+            let what = format!("Install hook {}", hex::encode_upper(&hash[..4]));
+            let staged = (rpc_url.to_string(), staging.address());
+            let prepared =
+                prepare_hook(rpc_url, &account, &[], &by_hash).and_then(|(fee, prepared)| {
+                    request(state, &account, fee, prepared, &what, Some(staged))
+                });
+            match prepared {
+                Ok(mut answer) => {
+                    answer["staged"] =
+                        json!({ "account": staging.address(), "hash": hex::encode_upper(hash) });
+                    Ok(answer)
+                }
+                Err(e) => {
+                    let _ = unstage(rpc_url, &staging);
+                    Err(e)
+                }
+            }
         }
         "/api/hooks/remove" => {
-            let account = find_account(state, text(body, "address")?)?;
+            let rpc_url = text(body, "rpc")?;
+            let account = find_signer(state, text(body, "address")?)?;
             let position = body["position"].as_u64().context("missing `position`")? as usize;
             let options = HookOptions {
                 hook_on: [0; 32],
@@ -461,13 +586,14 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 grants: Vec::new(),
                 delete: true,
                 collect: false,
+                hash: None,
             };
-            let (fee, result) = set_hook(text(body, "rpc")?, &account, &[], &options)?;
-            Ok(json!({ "fee": fee, "result": summary(&result) }))
+            let (fee, prepared) = prepare_hook(rpc_url, &account, &[], &options)?;
+            send_or_request(state, rpc_url, &account, fee, prepared, "Remove a hook")
         }
         "/api/transaction" => {
             let rpc_url = text(body, "rpc")?;
-            let account = find_account(state, text(body, "address")?)?;
+            let account = find_signer(state, text(body, "address")?)?;
             let destination = match body["destination"].as_str().filter(|s| !s.is_empty()) {
                 Some(d) => Some(xrpl::decode_address(d)?),
                 None => None,
@@ -573,12 +699,12 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             let mut tx = xrpl::SimpleTx {
                 network_id: now.network_id,
                 sequence: now.sequence,
-                last_ledger_sequence: now.current + 20,
+                last_ledger_sequence: now.current + account.window(),
                 fee_drops: 0,
                 kind,
                 params: params(&body["params"])?,
             };
-            tx.fee_drops = quote_fee(rpc_url, &tx.fee_blob(&account)?)?;
+            tx.fee_drops = quote_fee(rpc_url, &tx.fee_blob(&account.id())?)?;
             // With `quote`, stop here: the node has priced this exact
             // transaction, hooks on both parties included.
             if body["quote"] == true {
@@ -597,8 +723,13 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                     "memo_bytes": memo,
                 }));
             }
-            let result = submit(rpc_url, &tx.signed_blob(&account)?)?;
-            Ok(json!({ "fee": tx.fee_drops, "result": summary(&result) }))
+            let prepared = account.prepare(
+                tx.last_ledger_sequence,
+                |key| tx.signed_blob(key),
+                |id, key| tx.unsigned(id, key),
+            )?;
+            let what = format!("{} transaction", text(body, "type")?);
+            send_or_request(state, rpc_url, &account, tx.fee_drops, prepared, &what)
         }
         "/api/tx" => {
             let tx = rpc(
@@ -873,7 +1004,7 @@ fn save_accounts(state: &State, accounts: &[Value]) -> Result<()> {
 fn public_accounts(state: &State) -> Result<Vec<Value>> {
     Ok(load_accounts(state)?
         .iter()
-        .map(|a| json!({ "name": a["name"], "address": a["address"] }))
+        .map(|a| json!({ "name": a["name"], "address": a["address"], "external": a["external"] == true }))
         .collect())
 }
 
@@ -898,7 +1029,109 @@ fn find_account(state: &State, address: &str) -> Result<xrpl::Account> {
         .iter()
         .find(|a| a["address"] == address)
         .context("unknown account")?;
-    xrpl::Account::from_secret_hex(entry["secret"].as_str().context("account has no secret")?)
+    xrpl::Account::from_secret_hex(entry["secret"].as_str().context(
+        "this account's key is held elsewhere, and this step needs a key on this machine",
+    )?)
+}
+
+/// Who signs for an account in the list: its key here, or someone else.
+fn find_signer(state: &State, address: &str) -> Result<Signer> {
+    let accounts = load_accounts(state)?;
+    let entry = accounts
+        .iter()
+        .find(|a| a["address"] == address)
+        .context("unknown account")?;
+    if entry["external"] == true {
+        return crate::external_signer(address, entry["public_key"].as_str())?
+            .context("unknown account");
+    }
+    Ok(Signer::Key(find_account(state, address)?))
+}
+
+/// The account that puts a hook's code on the ledger for an account that
+/// is signed for elsewhere. It is created on first use and has to be funded.
+fn staging_account(state: &State, rpc_url: &str) -> Result<xrpl::Account> {
+    let accounts = load_accounts(state)?;
+    let account = match accounts
+        .iter()
+        .find(|a| a["name"] == STAGING && a["secret"].is_string())
+    {
+        Some(entry) => find_account(state, entry["address"].as_str().unwrap_or(""))?,
+        None => {
+            let account = xrpl::Account::generate()?;
+            add_account(state, STAGING, &account)?;
+            account
+        }
+    };
+    let funded = rpc(
+        rpc_url,
+        "account_info",
+        json!({ "account": account.address(), "ledger_index": "current" }),
+    );
+    if funded.is_err() {
+        bail!(
+            "an account signed for elsewhere installs a hook by its hash, so the code is put \
+             on the ledger first by the account named `{STAGING}` ({}). Fund that account \
+             on this network (500 drops per byte of the hook, plus the reserve) and install again",
+            account.address()
+        );
+    }
+    Ok(account)
+}
+
+/// Remembers a transaction to be signed elsewhere. The answer tells the
+/// page to show it and wait for the signature.
+fn request(
+    state: &mut State,
+    signer: &Signer,
+    fee: u64,
+    prepared: Prepared,
+    what: &str,
+    staged: Option<(String, String)>,
+) -> Result<Value> {
+    let Prepared::Unsigned(unsigned) = prepared else {
+        bail!("a key on this machine signs for this account");
+    };
+    let mut id = [0u8; 16];
+    getrandom::getrandom(&mut id).map_err(|e| anyhow!("no randomness: {e}"))?;
+    let id = hex::encode(id);
+    let answer = json!({
+        "fee": fee,
+        "external": {
+            "id": id,
+            "account": signer.address(),
+            "what": what,
+            "unsigned_blob": unsigned.blob,
+            "signing_bytes": unsigned.signing_bytes,
+            "last_ledger": unsigned.last_ledger,
+        },
+    });
+    state.pending.insert(
+        id,
+        Pending {
+            fee,
+            unsigned,
+            staged,
+        },
+    );
+    Ok(answer)
+}
+
+/// Submits a transaction signed here, or hands it out to be signed.
+fn send_or_request(
+    state: &mut State,
+    rpc_url: &str,
+    signer: &Signer,
+    fee: u64,
+    prepared: Prepared,
+    what: &str,
+) -> Result<Value> {
+    match prepared {
+        Prepared::Signed(blob) => {
+            Ok(json!({ "fee": fee, "result": summary(&submit(rpc_url, &blob)?) }))
+        }
+        unsigned => request(state, signer, fee, unsigned, what, None),
+    }
 }
 
 fn write_if_changed(path: &Path, contents: &str) -> Result<()> {

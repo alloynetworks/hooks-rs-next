@@ -8,7 +8,7 @@ mod xrpl;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -40,6 +40,19 @@ struct Cli {
     /// File holding the account's key pair
     #[arg(long, global = true, default_value = ACCOUNT_FILE)]
     account_file: PathBuf,
+    /// Do not sign: write the transaction of `deploy`, `remove` or `send`
+    /// for this account to a file, to sign elsewhere and send with
+    /// `hooks submit`. A hook's code is then installed from the account
+    /// file's account first, and this account installs it by hash
+    #[arg(long, global = true, value_name = "ADDRESS")]
+    unsigned: Option<String>,
+    /// Public key that will sign for --unsigned, as 66 hex digits. With it
+    /// the file also holds the exact bytes to sign
+    #[arg(long, global = true, value_name = "HEX")]
+    public_key: Option<String>,
+    /// Where --unsigned writes the transaction
+    #[arg(long, global = true, default_value = "unsigned.json")]
+    out: PathBuf,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -100,6 +113,10 @@ enum Cmd {
         /// account's Cron. The account needs flag 11 as well
         #[arg(long)]
         collect: bool,
+        /// Install the hook that is already on the ledger under this hash,
+        /// instead of building and sending code
+        #[arg(long)]
+        hash: Option<String>,
     },
     /// Remove the hook at a position in the account's hook chain
     Remove {
@@ -169,6 +186,22 @@ enum Cmd {
         #[arg(long, default_value = TESTNET_RPC)]
         rpc: String,
     },
+    /// Send a transaction that was exported with --unsigned and signed
+    /// elsewhere, wait for it, and show what hooks did
+    Submit {
+        /// The file --unsigned wrote
+        #[arg(default_value = "unsigned.json")]
+        file: PathBuf,
+        /// Signature over the file's `signing_bytes`, as hex
+        #[arg(long)]
+        signature: Option<String>,
+        /// Or the whole signed transaction, as hex
+        #[arg(long)]
+        signed_blob: Option<String>,
+        /// JSON-RPC endpoint of a Xahau node; the one in the file if omitted
+        #[arg(long)]
+        rpc: Option<String>,
+    },
     /// Start the web interface on this machine
     Serve {
         #[arg(long, default_value_t = 4300)]
@@ -184,13 +217,41 @@ enum Cmd {
 
 fn main() {
     let cli = Cli::parse();
-    if let Err(e) = run(cli.command, &cli.account_file) {
+    let signer = match &cli.unsigned {
+        Some(address) => external_signer(address, cli.public_key.as_deref()),
+        None => Ok(None),
+    };
+    let done = signer.and_then(|s| run(cli.command, &cli.account_file, s, &cli.out));
+    if let Err(e) = done {
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }
 }
 
-fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
+/// The signer --unsigned and --public-key describe.
+pub(crate) fn external_signer(address: &str, public_key: Option<&str>) -> Result<Option<Signer>> {
+    let id = xrpl::decode_address(address.trim())?;
+    let key = match public_key.map(str::trim).filter(|k| !k.is_empty()) {
+        Some(k) => Some(
+            hex::decode(k)
+                .ok()
+                .and_then(|b| <[u8; 33]>::try_from(b).ok())
+                .context("a public key is 66 hex digits")?,
+        ),
+        None => None,
+    };
+    Ok(Some(Signer::External { id, key }))
+}
+
+fn run(cmd: Cmd, account_file: &Path, external: Option<Signer>, out: &Path) -> Result<()> {
+    // Who signs: the account file, or someone else for --unsigned.
+    let mut external = external;
+    let mut signer = || -> Result<Signer> {
+        match external.take() {
+            Some(signer) => Ok(signer),
+            None => Ok(Signer::Key(load_account(account_file)?)),
+        }
+    };
     match cmd {
         Cmd::New { name, hooks_path } => new(&name, hooks_path.as_deref()),
         Cmd::Check => check(),
@@ -206,6 +267,7 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
             params,
             grants,
             collect,
+            hash,
         } => {
             let grants = grants
                 .iter()
@@ -228,8 +290,24 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
                 grants,
                 delete: false,
                 collect,
+                hash: match hash {
+                    Some(h) => Some(
+                        hex::decode(&h)
+                            .ok()
+                            .and_then(|b| b.try_into().ok())
+                            .context("--hash is 64 hex digits")?,
+                    ),
+                    None => None,
+                },
             };
-            deploy(account_file, &options, &rpc, example.as_deref())
+            deploy(
+                account_file,
+                &signer()?,
+                &options,
+                &rpc,
+                example.as_deref(),
+                out,
+            )
         }
         Cmd::Remove { position, rpc } => {
             let options = HookOptions {
@@ -241,12 +319,14 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
                 grants: Vec::new(),
                 delete: true,
                 collect: false,
+                hash: None,
             };
-            let acct = load_account(account_file)?;
-            let (fee, result) = set_hook(&rpc, &acct, &[], &options)?;
+            let acct = signer()?;
             println!("account  {}", acct.address());
-            println!("fee      {fee} drops");
-            report(&rpc, &result)
+            match sign_hook(&rpc, &acct, &[], &options, out, None)? {
+                Some(result) => report(&rpc, &result),
+                None => Ok(()),
+            }
         }
         Cmd::Send {
             kind,
@@ -343,8 +423,20 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
                      account-set, cron-set or claim-reward"
                 ),
             };
-            send(account_file, kind, &params, &rpc)
+            send(&signer()?, kind, &params, &rpc, out)
         }
+        Cmd::Submit {
+            file,
+            signature,
+            signed_blob,
+            rpc,
+        } => submit_signed(
+            account_file,
+            &file,
+            signature.as_deref(),
+            signed_blob.as_deref(),
+            rpc.as_deref(),
+        ),
         Cmd::Serve {
             port,
             hooks_path,
@@ -661,6 +753,208 @@ pub(crate) struct HookOptions {
     pub delete: bool,
     /// Install with the collect flag, for hooks that run on Cron.
     pub collect: bool,
+    /// Install the hook already on the ledger under this hash.
+    pub hash: Option<[u8; 32]>,
+}
+
+/// Ledgers a transaction signed elsewhere stays valid: about an hour.
+pub(crate) const EXTERNAL_WINDOW: u32 = 900;
+
+/// Who signs a transaction.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Signer {
+    /// A key held on this machine.
+    Key(xrpl::Account),
+    /// Someone else: a wallet, a device or a signing service. With its
+    /// public key the transaction can be handed over as bytes to sign.
+    External { id: [u8; 20], key: Option<[u8; 33]> },
+}
+
+/// A transaction, signed here or waiting for a signature from elsewhere.
+pub(crate) enum Prepared {
+    Signed(String),
+    Unsigned(Unsigned),
+}
+
+pub(crate) struct Unsigned {
+    /// The transaction without a signature, as hex.
+    pub blob: String,
+    /// The exact bytes to sign, when the signer's public key is known.
+    pub signing_bytes: Option<String>,
+    /// Where in `blob` the signature goes, in bytes.
+    pub signature_at: usize,
+    pub last_ledger: u32,
+}
+
+impl Unsigned {
+    /// The signed transaction, from a signature over `signing_bytes`.
+    pub fn with_signature(&self, signature: &str) -> Result<String> {
+        if self.signing_bytes.is_none() {
+            bail!("a signature alone needs the public key in the transaction: export it with the public key, or bring back the whole signed transaction");
+        }
+        let signature = hex::decode(signature.trim()).context("the signature is hex")?;
+        Ok(hex::encode_upper(xrpl::attach_signature(
+            &hex::decode(&self.blob)?,
+            self.signature_at,
+            &signature,
+        )?))
+    }
+}
+
+impl Signer {
+    pub fn id(&self) -> [u8; 20] {
+        match self {
+            Signer::Key(account) => account.account_id(),
+            Signer::External { id, .. } => *id,
+        }
+    }
+
+    pub fn address(&self) -> String {
+        xrpl::encode_address(&self.id())
+    }
+
+    /// Ledgers a transaction stays valid: signing elsewhere takes longer
+    /// than a key on this machine, so it gets about an hour.
+    pub fn window(&self) -> u32 {
+        match self {
+            Signer::Key(_) => 20,
+            Signer::External { .. } => EXTERNAL_WINDOW,
+        }
+    }
+
+    /// Signs here, or prepares the transaction for the other signer.
+    pub fn prepare(
+        &self,
+        last_ledger: u32,
+        signed: impl FnOnce(&xrpl::Account) -> Result<String>,
+        unsigned: impl FnOnce(&[u8; 20], Option<&[u8; 33]>) -> Result<(Vec<u8>, usize)>,
+    ) -> Result<Prepared> {
+        match self {
+            Signer::Key(account) => Ok(Prepared::Signed(signed(account)?)),
+            Signer::External { id, key } => {
+                let (blob, signature_at) = unsigned(id, key.as_ref())?;
+                Ok(Prepared::Unsigned(Unsigned {
+                    signing_bytes: key.map(|_| hex::encode_upper(xrpl::signing_bytes(&blob))),
+                    blob: hex::encode_upper(blob),
+                    signature_at,
+                    last_ledger,
+                }))
+            }
+        }
+    }
+}
+
+/// The hash a hook's code is stored under on the ledger: the first half of
+/// its SHA-512.
+pub(crate) fn hook_hash(wasm: &[u8]) -> [u8; 32] {
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&Sha512::digest(wasm)[..32]);
+    hash
+}
+
+/// Waits until a transaction is in a validated ledger and returns it.
+pub(crate) fn wait_validated(url: &str, hash: &str, seconds: u64) -> Result<Value> {
+    for _ in 0..seconds / 2 {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if let Ok(tx) = rpc(url, "tx", json!({ "transaction": hash })) {
+            if tx["validated"] == true {
+                return Ok(tx);
+            }
+        }
+    }
+    bail!("the transaction was not validated within {seconds} seconds")
+}
+
+/// Submits a transaction signed here. One to be signed elsewhere is
+/// written to `out` with what to do next, and nothing is sent.
+fn submit_or_export(
+    url: &str,
+    signer: &Signer,
+    fee: u64,
+    prepared: Prepared,
+    out: &Path,
+    staged: Option<&str>,
+) -> Result<Option<Value>> {
+    println!("fee      {fee} drops");
+    let unsigned = match prepared {
+        Prepared::Signed(blob) => return Ok(Some(submit(url, &blob)?)),
+        Prepared::Unsigned(unsigned) => unsigned,
+    };
+    let file = json!({
+        "account": signer.address(),
+        "rpc": url,
+        "fee_drops": fee,
+        "last_ledger_sequence": unsigned.last_ledger,
+        "unsigned_blob": unsigned.blob,
+        "signing_bytes": unsigned.signing_bytes,
+        "signature_at": unsigned.signature_at,
+        // The account holding a staged copy of the hook's code.
+        "staged": staged,
+    });
+    fs::write(out, serde_json::to_string_pretty(&file)? + "\n")
+        .with_context(|| format!("could not write {}", out.display()))?;
+    println!("unsigned written to {}", out.display());
+    println!(
+        "valid    until ledger {}, about an hour",
+        unsigned.last_ledger
+    );
+    if unsigned.signing_bytes.is_some() {
+        println!("sign     `signing_bytes`: an ed25519 key signs the bytes, a secp256k1 key");
+        println!("         signs the first half of their SHA-512. Then:");
+        println!("         hooks submit {} --signature <hex>", out.display());
+    } else {
+        println!("sign     `unsigned_blob` with the account's wallet or signing tool, then:");
+        println!(
+            "         hooks submit {} --signed-blob <hex>",
+            out.display()
+        );
+    }
+    Ok(None)
+}
+
+/// Sends a transaction exported with --unsigned, now that it is signed.
+fn submit_signed(
+    account_file: &Path,
+    file: &Path,
+    signature: Option<&str>,
+    signed_blob: Option<&str>,
+    rpc_url: Option<&str>,
+) -> Result<()> {
+    let text = fs::read_to_string(file).with_context(|| {
+        format!(
+            "{} not found: export a transaction with --unsigned",
+            file.display()
+        )
+    })?;
+    let export: Value = serde_json::from_str(&text)?;
+    let url = rpc_url
+        .or(export["rpc"].as_str())
+        .context("the file names no node: pass --rpc")?;
+    let blob = match (signed_blob, signature) {
+        (Some(blob), None) => blob.trim().to_uppercase(),
+        (None, Some(signature)) => Unsigned {
+            blob: export["unsigned_blob"].as_str().unwrap_or("").to_string(),
+            signing_bytes: export["signing_bytes"].as_str().map(String::from),
+            signature_at: export["signature_at"].as_u64().unwrap_or(0) as usize,
+            last_ledger: 0,
+        }
+        .with_signature(signature)?,
+        _ => bail!("pass --signature <hex> or --signed-blob <hex>"),
+    };
+    println!("account  {}", export["account"].as_str().unwrap_or("?"));
+    let outcome = report(url, &submit(url, &blob)?);
+    // A staged copy of the code has served once the install is in a ledger.
+    if let (Some(staged), Ok(staging)) = (export["staged"].as_str(), load_account(account_file)) {
+        if outcome.is_ok() && staging.address() == staged {
+            match unstage(url, &staging) {
+                Ok(()) => println!("staged   copy removed from {staged}"),
+                Err(e) => println!("staged   copy left on {staged}: {e:#}"),
+            }
+        } else if outcome.is_ok() {
+            println!("staged   copy is still on {staged}: remove it with that account's file");
+        }
+    }
+    outcome
 }
 
 /// A namespace is a name hashed with SHA-256, or 32 raw bytes given as hex.
@@ -690,35 +984,52 @@ pub(crate) fn set_hook(
     wasm: &[u8],
     options: &HookOptions,
 ) -> Result<(u64, Value)> {
-    let (fee, blob) = prepare_hook(url, acct, wasm, options)?;
-    Ok((fee, submit(url, &blob)?))
+    match prepare_hook(url, &Signer::Key(acct.clone()), wasm, options)? {
+        (fee, Prepared::Signed(blob)) => Ok((fee, submit(url, &blob)?)),
+        _ => bail!("a key on this machine always signs"),
+    }
+}
+
+/// The same from the terminal, for either kind of signer. `None` when the
+/// transaction was written to `out` instead of sent.
+fn sign_hook(
+    url: &str,
+    signer: &Signer,
+    wasm: &[u8],
+    options: &HookOptions,
+    out: &Path,
+    staged: Option<&str>,
+) -> Result<Option<Value>> {
+    let (fee, prepared) = prepare_hook(url, signer, wasm, options)?;
+    submit_or_export(url, signer, fee, prepared, out, staged)
 }
 
 /// What the node asks for installing the hook, in drops. Nothing is sent.
 pub(crate) fn hook_fee(
     url: &str,
-    acct: &xrpl::Account,
+    signer: &Signer,
     wasm: &[u8],
     options: &HookOptions,
 ) -> Result<u64> {
-    Ok(prepare_hook(url, acct, wasm, options)?.0)
+    Ok(prepare_hook(url, signer, wasm, options)?.0)
 }
 
-/// The SetHook transaction, signed, and its fee.
-fn prepare_hook(
+/// The SetHook transaction and its fee: signed for a key on this machine,
+/// unsigned for a signer elsewhere.
+pub(crate) fn prepare_hook(
     url: &str,
-    acct: &xrpl::Account,
+    signer: &Signer,
     wasm: &[u8],
     options: &HookOptions,
-) -> Result<(u64, String)> {
+) -> Result<(u64, Prepared)> {
     if options.position > 9 {
         bail!("an account holds at most 10 hooks: position must be 0 to 9");
     }
-    let now = chain(url, &acct.address())?;
+    let now = chain(url, &signer.address())?;
     let mut tx = xrpl::SetHook {
         network_id: now.network_id,
         sequence: now.sequence,
-        last_ledger_sequence: now.current + 20,
+        last_ledger_sequence: now.current + signer.window(),
         fee_drops: 0,
         hook_on: options.hook_on,
         namespace: options.namespace,
@@ -728,27 +1039,127 @@ fn prepare_hook(
         grants: options.grants.clone(),
         delete: options.delete,
         collect: options.collect,
+        hash: options.hash,
     };
     tx.fee_drops = match options.fee {
         Some(f) => f,
-        None => quote_fee(url, &tx.fee_blob(acct)?).context("pass --fee <drops>")?,
+        None => quote_fee(url, &tx.fee_blob(&signer.id())?).context("pass --fee <drops>")?,
     };
-    Ok((tx.fee_drops, tx.signed_blob(acct)?))
+    let prepared = signer.prepare(
+        tx.last_ledger_sequence,
+        |account| tx.signed_blob(account),
+        |id, key| tx.unsigned(id, key),
+    )?;
+    Ok((tx.fee_drops, prepared))
 }
 
 fn deploy(
     account_file: &Path,
+    signer: &Signer,
     options: &HookOptions,
     url: &str,
     example: Option<&str>,
+    out: &Path,
 ) -> Result<()> {
-    let acct = load_account(account_file)?;
+    println!("account  {}", signer.address());
+    let sent = |result: Option<Value>| match result {
+        Some(result) => report(url, &result),
+        None => Ok(()),
+    };
+    // By hash: the code is on the ledger already, nothing to build.
+    if options.hash.is_some() {
+        return sent(sign_hook(url, signer, &[], options, out, None)?);
+    }
     let wasm = fs::read(build(example)?)?;
-    let (fee, result) = set_hook(url, &acct, &wasm, options)?;
+    let Signer::External { .. } = signer else {
+        return sent(sign_hook(url, signer, &wasm, options, out, None)?);
+    };
 
-    println!("account  {}", acct.address());
-    println!("fee      {fee} drops");
-    report(url, &result)
+    // A signer elsewhere gets a small transaction, not one carrying code.
+    // So the account file's account puts the code on the ledger first, and
+    // the other account installs it by its hash.
+    let staging = load_account(account_file)?;
+    let hash = stage(url, &staging, &wasm)?;
+    println!(
+        "staged   {} on {}",
+        hex::encode_upper(hash),
+        staging.address()
+    );
+    let by_hash = HookOptions {
+        hash: Some(hash),
+        fee: None,
+        ..clone_options(options)
+    };
+    // The staged copy stays until `hooks submit` has sent the install.
+    let staged = staging.address();
+    sent(sign_hook(url, signer, &[], &by_hash, out, Some(&staged))?)
+}
+
+fn clone_options(o: &HookOptions) -> HookOptions {
+    HookOptions {
+        hook_on: o.hook_on,
+        namespace: o.namespace,
+        fee: o.fee,
+        position: o.position,
+        params: o.params.clone(),
+        grants: o.grants.clone(),
+        delete: o.delete,
+        collect: o.collect,
+        hash: o.hash,
+    }
+}
+
+/// Puts a hook's code on the ledger by installing it on `staging`, where it
+/// fires on nothing, so another account can install it by hash. Returns
+/// the hash.
+pub(crate) fn stage(url: &str, staging: &xrpl::Account, wasm: &[u8]) -> Result<[u8; 32]> {
+    let options = HookOptions {
+        hook_on: xrpl::hook_on(&[])?,
+        namespace: [0; 32],
+        fee: None,
+        position: 0,
+        params: Vec::new(),
+        grants: Vec::new(),
+        delete: false,
+        collect: false,
+        hash: None,
+    };
+    let (_, result) = set_hook(url, staging, wasm, &options)
+        .with_context(|| format!("staging the code on {}", staging.address()))?;
+    let code = result["engine_result"].as_str().unwrap_or("?");
+    let hash = result["tx_json"]["hash"].as_str().unwrap_or("");
+    if code != "tesSUCCESS" || hash.is_empty() {
+        bail!("staging the code on {} failed: {code}", staging.address());
+    }
+    let tx = wait_validated(url, hash, 40)?;
+    if tx["meta"]["TransactionResult"] != "tesSUCCESS" {
+        bail!(
+            "staging the code on {} failed: {}",
+            staging.address(),
+            tx["meta"]["TransactionResult"]
+        );
+    }
+    Ok(hook_hash(wasm))
+}
+
+/// Removes the staged copy.
+pub(crate) fn unstage(url: &str, staging: &xrpl::Account) -> Result<()> {
+    let options = HookOptions {
+        hook_on: [0; 32],
+        namespace: [0; 32],
+        fee: None,
+        position: 0,
+        params: Vec::new(),
+        grants: Vec::new(),
+        delete: true,
+        collect: false,
+        hash: None,
+    };
+    let (_, result) = set_hook(url, staging, &[], &options)?;
+    match result["engine_result"].as_str() {
+        Some("tesSUCCESS") => Ok(()),
+        other => bail!("{}", other.unwrap_or("no answer")),
+    }
 }
 
 /// Prints the node's answer to a submission, waits for the transaction to
@@ -841,20 +1252,27 @@ pub(crate) fn hex_or_text(s: &str) -> Result<Vec<u8>> {
     }
 }
 
-fn send(account_file: &Path, kind: xrpl::Kind, params: &[String], url: &str) -> Result<()> {
-    let acct = load_account(account_file)?;
+fn send(signer: &Signer, kind: xrpl::Kind, params: &[String], url: &str, out: &Path) -> Result<()> {
+    let acct = signer;
     let params = parse_params(params)?;
     let now = chain(url, &acct.address())?;
     let mut tx = xrpl::SimpleTx {
         network_id: now.network_id,
         sequence: now.sequence,
-        last_ledger_sequence: now.current + 20,
+        last_ledger_sequence: now.current + signer.window(),
         fee_drops: 0,
         kind,
         params,
     };
-    tx.fee_drops = quote_fee(url, &tx.fee_blob(&acct)?)?;
+    tx.fee_drops = quote_fee(url, &tx.fee_blob(&acct.id())?)?;
     println!("account  {}", acct.address());
-    println!("fee      {} drops", tx.fee_drops);
-    report(url, &submit(url, &tx.signed_blob(&acct)?)?)
+    let prepared = signer.prepare(
+        tx.last_ledger_sequence,
+        |account| tx.signed_blob(account),
+        |id, key| tx.unsigned(id, key),
+    )?;
+    match submit_or_export(url, signer, tx.fee_drops, prepared, out, None)? {
+        Some(result) => report(url, &result),
+        None => Ok(()),
+    }
 }

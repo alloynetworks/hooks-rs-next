@@ -114,6 +114,7 @@ pub fn hook_on(types: &[String]) -> Result<[u8; 32]> {
 }
 
 /// An ed25519 account.
+#[derive(Clone)]
 pub struct Account {
     key: SigningKey,
 }
@@ -215,6 +216,9 @@ pub struct SetHook<'a> {
     pub grants: Vec<([u8; 32], [u8; 20])>,
     /// Remove the hook at `position` instead of installing one.
     pub delete: bool,
+    /// Install the hook whose code is already on the ledger under this
+    /// hash, instead of sending `wasm`.
+    pub hash: Option<[u8; 32]>,
     /// Install with `hsfCOLLECT`: the hook may run on transactions that
     /// only touch the account, such as its Cron. The account also needs
     /// its own collect flag (AccountSet flag 11).
@@ -228,7 +232,8 @@ impl SetHook<'_> {
     /// Canonical binary form: fields ordered by type code, then field code.
     fn serialize(
         &self,
-        account: &Account,
+        id: &[u8; 20],
+        key: Option<&[u8; 33]>,
         signature: Option<&[u8]>,
         for_fee: bool,
     ) -> Result<Vec<u8>> {
@@ -247,17 +252,17 @@ impl SetHook<'_> {
         let fee = if for_fee { 0 } else { self.fee_drops };
         o.extend((fee | 0x4000_0000_0000_0000).to_be_bytes());
         field_id(&mut o, 7, 3); // SigningPubKey
-        if for_fee {
-            vl(&mut o, &[])?;
-        } else {
-            vl(&mut o, &account.public_key())?;
+        match key {
+            Some(key) if !for_fee => vl(&mut o, key)?,
+            // Empty for a fee quote, and for a wallet that fills it in.
+            _ => vl(&mut o, &[])?,
         }
         if let Some(sig) = signature {
             field_id(&mut o, 7, 4); // TxnSignature
             vl(&mut o, sig)?;
         }
         field_id(&mut o, 8, 1); // Account
-        vl(&mut o, &account.account_id())?;
+        vl(&mut o, id)?;
 
         field_id(&mut o, 15, 11); // Hooks
         for _ in 0..self.position {
@@ -275,17 +280,25 @@ impl SetHook<'_> {
             o.extend([0xE1, 0xF1]);
             return Ok(o);
         }
-        field_id(&mut o, 1, 20); // HookApiVersion
-        o.extend(0u16.to_be_bytes());
+        if self.hash.is_none() {
+            field_id(&mut o, 1, 20); // HookApiVersion
+            o.extend(0u16.to_be_bytes());
+        }
         field_id(&mut o, 2, 2); // Flags
         let flags = HSF_OVERRIDE | if self.collect { HSF_COLLECT } else { 0 };
         o.extend(flags.to_be_bytes());
         field_id(&mut o, 5, 20); // HookOn
         o.extend(self.hook_on);
+        if let Some(hash) = &self.hash {
+            field_id(&mut o, 5, 31); // HookHash
+            o.extend(hash);
+        }
         field_id(&mut o, 5, 32); // HookNamespace
         o.extend(self.namespace);
-        field_id(&mut o, 7, 11); // CreateCode
-        vl(&mut o, self.wasm)?;
+        if self.hash.is_none() {
+            field_id(&mut o, 7, 11); // CreateCode
+            vl(&mut o, self.wasm)?;
+        }
         if !self.params.is_empty() {
             field_id(&mut o, 15, 19); // HookParameters
             for (name, value) in &self.params {
@@ -316,21 +329,64 @@ impl SetHook<'_> {
     }
 
     /// The blob to send to the `fee` RPC: zero fee, empty signing key.
-    pub fn fee_blob(&self, account: &Account) -> Result<String> {
-        Ok(hex::encode_upper(self.serialize(account, None, true)?))
+    pub fn fee_blob(&self, id: &[u8; 20]) -> Result<String> {
+        Ok(hex::encode_upper(self.serialize(id, None, None, true)?))
+    }
+
+    /// The transaction without a signature, for someone else to sign, and
+    /// where in it the signature goes. With the signer's public key it is
+    /// ready to sign as bytes; without, a wallet fills the key in.
+    pub fn unsigned(&self, id: &[u8; 20], key: Option<&[u8; 33]>) -> Result<(Vec<u8>, usize)> {
+        let plain = self.serialize(id, key, None, false)?;
+        let probe = self.serialize(id, key, Some(&[0]), false)?;
+        let at = plain
+            .iter()
+            .zip(&probe)
+            .position(|(a, b)| a != b)
+            .unwrap_or(plain.len());
+        Ok((plain, at))
     }
 
     /// The signed transaction, hex-encoded for `submit`.
     pub fn signed_blob(&self, account: &Account) -> Result<String> {
+        let (id, key) = (account.account_id(), account.public_key());
         let mut message = vec![0x53, 0x54, 0x58, 0x00];
-        message.extend(self.serialize(account, None, false)?);
+        message.extend(self.serialize(&id, Some(&key), None, false)?);
         let signature = account.sign(&message);
         Ok(hex::encode_upper(self.serialize(
-            account,
+            &id,
+            Some(&key),
             Some(&signature),
             false,
         )?))
     }
+}
+
+/// What a signer signs: the prefix for a single signature, then the
+/// transaction carrying the signer's public key.
+pub fn signing_bytes(unsigned: &[u8]) -> Vec<u8> {
+    let mut message = vec![0x53, 0x54, 0x58, 0x00];
+    message.extend(unsigned);
+    message
+}
+
+/// Puts a signature made elsewhere into an unsigned transaction, at the
+/// place [`SetHook::unsigned`] or [`SimpleTx::unsigned`] gave.
+pub fn attach_signature(unsigned: &[u8], at: usize, signature: &[u8]) -> Result<Vec<u8>> {
+    if at > unsigned.len() || signature.is_empty() {
+        bail!("no signature, or no place for it");
+    }
+    let mut out = unsigned[..at].to_vec();
+    field_id(&mut out, 7, 4); // TxnSignature
+    vl(&mut out, signature)?;
+    out.extend(&unsigned[at..]);
+    Ok(out)
+}
+
+/// The account a public key belongs to, unless the account uses a regular
+/// key.
+pub fn account_of(public_key: &[u8; 33]) -> [u8; 20] {
+    Ripemd160::digest(Sha256::digest(public_key)).into()
 }
 
 /// Decodes an r-address, verifying its checksum.
@@ -500,7 +556,8 @@ pub struct SimpleTx {
 impl SimpleTx {
     fn serialize(
         &self,
-        account: &Account,
+        id: &[u8; 20],
+        key: Option<&[u8; 33]>,
         signature: Option<&[u8]>,
         for_fee: bool,
     ) -> Result<Vec<u8>> {
@@ -605,10 +662,10 @@ impl SimpleTx {
         let fee = if for_fee { 0 } else { self.fee_drops };
         o.extend((fee | 0x4000_0000_0000_0000).to_be_bytes());
         field_id(&mut o, 7, 3); // SigningPubKey
-        if for_fee {
-            vl(&mut o, &[])?;
-        } else {
-            vl(&mut o, &account.public_key())?;
+        match key {
+            Some(key) if !for_fee => vl(&mut o, key)?,
+            // Empty for a fee quote, and for a wallet that fills it in.
+            _ => vl(&mut o, &[])?,
         }
         if let Some(sig) = signature {
             field_id(&mut o, 7, 4); // TxnSignature
@@ -622,7 +679,7 @@ impl SimpleTx {
             vl(&mut o, blob)?;
         }
         field_id(&mut o, 8, 1); // Account
-        vl(&mut o, &account.account_id())?;
+        vl(&mut o, id)?;
         let destination = match &self.kind {
             Kind::Payment { destination, .. } => Some(destination),
             Kind::Invoke { destination, .. } => destination.as_ref(),
@@ -677,16 +734,34 @@ impl SimpleTx {
         Ok(o)
     }
 
-    pub fn fee_blob(&self, account: &Account) -> Result<String> {
-        Ok(hex::encode_upper(self.serialize(account, None, true)?))
+    /// The blob to send to the `fee` RPC: zero fee, empty signing key.
+    pub fn fee_blob(&self, id: &[u8; 20]) -> Result<String> {
+        Ok(hex::encode_upper(self.serialize(id, None, None, true)?))
     }
 
+    /// The transaction without a signature, for someone else to sign, and
+    /// where in it the signature goes. With the signer's public key it is
+    /// ready to sign as bytes; without, a wallet fills the key in.
+    pub fn unsigned(&self, id: &[u8; 20], key: Option<&[u8; 33]>) -> Result<(Vec<u8>, usize)> {
+        let plain = self.serialize(id, key, None, false)?;
+        let probe = self.serialize(id, key, Some(&[0]), false)?;
+        let at = plain
+            .iter()
+            .zip(&probe)
+            .position(|(a, b)| a != b)
+            .unwrap_or(plain.len());
+        Ok((plain, at))
+    }
+
+    /// The signed transaction, hex-encoded for `submit`.
     pub fn signed_blob(&self, account: &Account) -> Result<String> {
+        let (id, key) = (account.account_id(), account.public_key());
         let mut message = vec![0x53, 0x54, 0x58, 0x00];
-        message.extend(self.serialize(account, None, false)?);
+        message.extend(self.serialize(&id, Some(&key), None, false)?);
         let signature = account.sign(&message);
         Ok(hex::encode_upper(self.serialize(
-            account,
+            &id,
+            Some(&key),
             Some(&signature),
             false,
         )?))
@@ -887,6 +962,7 @@ mod tests {
             params: Vec::new(),
             grants: Vec::new(),
             delete: false,
+            hash: None,
             collect: false,
         };
         let blob = hex::decode(tx.signed_blob(&account).unwrap()).unwrap();
@@ -896,8 +972,49 @@ mod tests {
             blob[blob.len() - 8..],
             [0x7Bu8, 4, 0, 0x61, 0x73, 0x6D, 0xE1, 0xF1]
         );
-        let fee = hex::decode(tx.fee_blob(&account).unwrap()).unwrap();
+        let fee = hex::decode(tx.fee_blob(&account.account_id()).unwrap()).unwrap();
         // 64-byte signature + header, and the 33-byte key, are absent.
         assert_eq!(blob.len() - fee.len(), 66 + 33);
+    }
+
+    #[test]
+    fn unsigned_install_by_hash() {
+        let account = Account::from_secret_hex(&"11".repeat(32)).unwrap();
+        let tx = SetHook {
+            network_id: 21338,
+            sequence: 7,
+            last_ledger_sequence: 100,
+            fee_drops: 1000,
+            hook_on: hook_on(&["PAYMENT".into()]).unwrap(),
+            namespace: [0xAB; 32],
+            wasm: &[],
+            position: 0,
+            params: Vec::new(),
+            grants: Vec::new(),
+            delete: false,
+            hash: Some([0xCD; 32]),
+            collect: false,
+        };
+        let id = account.account_id();
+        let (blob, _) = tx.unsigned(&id, None).unwrap();
+        let has = |needle: &[u8]| blob.windows(needle.len()).any(|w| w == needle);
+        // HookHash is there; code, signing key and signature are not.
+        let mut hash = vec![0x50, 0x1F];
+        hash.extend([0xCD; 32]);
+        assert!(has(&hash));
+        assert!(has(&[0x73, 0x00, 0x81, 0x14]));
+        assert!(!has(&account.public_key()));
+
+        // Signed elsewhere: the bytes to sign, signed with the key, and the
+        // signature put back give exactly what signing here gives.
+        let key = account.public_key();
+        let (unsigned, at) = tx.unsigned(&id, Some(&key)).unwrap();
+        let signature = account.sign(&signing_bytes(&unsigned));
+        let assembled = attach_signature(&unsigned, at, &signature).unwrap();
+        assert_eq!(
+            hex::encode_upper(assembled),
+            tx.signed_blob(&account).unwrap()
+        );
+        assert_eq!(account_of(&key), id);
     }
 }

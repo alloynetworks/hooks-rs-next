@@ -357,7 +357,7 @@
 
     <div class="view" id="v-accounts">
       <div class="scroll">
-        <div style="display:flex; gap:6px; margin-bottom:10px"><button class="btn small" data-act="create">Create account</button><button class="btn small" data-act="import">Import</button></div>
+        <div style="display:flex; gap:6px; margin-bottom:10px"><button class="btn small" data-act="create">Create account</button><button class="btn small" data-act="import">Import</button><button class="btn small" data-act="external" title="An account whose key is held elsewhere: you sign its transactions outside this tool">Add external account</button></div>
         <div id="account-list"></div>
       </div>
     </div>
@@ -416,7 +416,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const store = (k, v) => v === undefined ? localStorage.getItem("hooks-rs:" + k) : localStorage.setItem("hooks-rs:" + k, v);
 let accounts = [], details = {}, lastWasm = null, builtFile = null, builtSource = null, editor = null, monacoApi = null, templates = [];
 
-async function api(path, body) {
+async function rawApi(path, body) {
   const res = await fetch("/api/" + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Hooks-Token": TOKEN },
@@ -425,6 +425,48 @@ async function api(path, body) {
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
+}
+/* ---------- signing elsewhere ---------- */
+/* For an account whose key is held elsewhere the server answers with the
+   unsigned transaction instead of a result. The page shows what to sign and
+   takes the signature, or the whole signed transaction, back to the server. */
+async function api(path, body) {
+  const data = await rawApi(path, body);
+  return data && data.external ? signElsewhere(data.external, body) : data;
+}
+function signElsewhere(x, body) {
+  const make = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+  const area = (value, readOnly) => Object.assign(make("textarea", { value, readOnly, rows: readOnly ? 4 : 3, spellcheck: false }), { style: "width:100%; box-sizing:border-box; font:11px ui-monospace,monospace; word-break:break-all;" });
+  const copy = (text) => make("button", { type: "button", className: "btn small", textContent: "Copy", onclick: (e) => navigator.clipboard.writeText(text).then(() => { e.target.textContent = "Copied"; }) });
+  const bytes = !!x.signing_bytes;
+  const back = area("", false), note = make("p", { style: "color:#c33; min-height:1em; margin:6px 0;" });
+  const cancel = make("button", { type: "button", className: "btn", textContent: "Cancel" });
+  const send = make("button", { type: "button", className: "btn primary", textContent: "Submit" });
+  const box = make("dialog", {},
+    make("h3", { textContent: "Sign elsewhere" }),
+    make("p", { textContent: `${x.what || "This transaction"}, from ${x.account}. Its key is not held here. Valid until ledger ${x.last_ledger}, about an hour.` }),
+    make("label", {}, bytes ? "Bytes to sign (hex). An ed25519 key signs the bytes; a secp256k1 key signs the first half of their SHA-512." : "Unsigned transaction (hex). Sign it with the account's wallet or signing tool."),
+    area(bytes ? x.signing_bytes : x.unsigned_blob, true), copy(bytes ? x.signing_bytes : x.unsigned_blob),
+    make("label", { style: "display:block; margin-top:10px" }, bytes ? "Signature (hex), or the whole signed transaction" : "Signed transaction (hex)"),
+    back, note, make("div", { style: "display:flex; gap:8px; justify-content:flex-end" }, cancel, send));
+  box.style.cssText = "width:min(560px, 92vw); border:1px solid #8884; border-radius:8px; padding:16px;";
+  document.body.append(box);
+  box.showModal();
+  return new Promise((resolve, reject) => {
+    const close = () => { box.close(); box.remove(); };
+    const stop = () => { rawApi("external/forget", { id: x.id }).catch(() => {}); close(); reject(new Error("Not sent: the transaction was not signed.")); };
+    cancel.onclick = stop;
+    box.addEventListener("cancel", (e) => { e.preventDefault(); stop(); });
+    send.onclick = async () => {
+      const text = back.value.replace(/\s+/g, "");
+      if (!/^[0-9a-fA-F]+$/.test(text)) { note.textContent = "Paste hex."; return; }
+      // A signature is short; a signed transaction is longer than what was handed out.
+      const whole = !bytes || text.length > 200;
+      send.disabled = true; note.textContent = "";
+      try { const answer = await rawApi("external/submit", { id: x.id, rpc: (body && body.rpc) || "", [whole ? "signed_blob" : "signature"]: text }); close(); resolve(answer); }
+      catch (e) { note.textContent = e.message; send.disabled = false; }
+    };
+  });
 }
 const stamp = () => new Date().toLocaleTimeString();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -817,7 +859,7 @@ function renderAccounts() {
     const keep = sel.value;
     sel.textContent = "";
     if (!accounts.length) sel.add(new Option("no accounts", ""));
-    for (const a of accounts) sel.add(new Option(`${a.name} (${a.address.slice(0, 8)}…)`, a.address));
+    for (const a of accounts) sel.add(new Option(`${a.name} (${a.address.slice(0, 8)}…)${a.external ? " · external" : ""}`, a.address));
     if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
   });
   $("known").textContent = "";
@@ -827,7 +869,7 @@ function renderAccounts() {
   for (const a of accounts) {
     const d = details[a.address] || {};
     const card = el("div", { className: "acct" },
-      el("div", { className: "top" }, el("b", { textContent: a.name }), explorer("account", a.address),
+      el("div", { className: "top" }, el("b", { textContent: a.name }), a.external ? el("span", { className: "hint", textContent: "signed elsewhere" }) : "", explorer("account", a.address),
         el("span", { className: "bal", textContent: d.error ? "not funded" : d.balance != null ? xah(d.balance) : "" })),
       copyable(a.address));
     for (const k of d.hooks || []) {
@@ -880,15 +922,18 @@ async function remove(a) {
   status(`${a.name} removed from this machine`, "ok");
 }
 document.querySelectorAll("[data-act]").forEach((b) => b.onclick = () => working(b, async () => {
-  const creating = b.dataset.act === "create";
+  const act = b.dataset.act, creating = act === "create";
   const fields = [{ name: "name", label: "Name", value: ["Alice", "Bob", "Carol", "Dave"][accounts.length] || "Account " + (accounts.length + 1) }];
-  if (!creating) fields.push({ name: "secret", type: "password", label: "ed25519 secret key (64 hex characters)" });
-  const answer = await ask(creating ? "Create account" : "Import account", { fields, ok: creating ? "Create" : "Import" });
+  if (act === "import") fields.push({ name: "secret", type: "password", label: "ed25519 secret key (64 hex characters)" });
+  if (act === "external") fields.push({ name: "address", label: "Address (r…)" }, { name: "public_key", label: "Public key (66 hex digits), optional" });
+  const title = { create: "Create account", import: "Import account", external: "Add external account" }[act];
+  const note = act === "external" ? "No key is kept here. Each transaction from this account is shown for you to sign elsewhere. With the public key you get the exact bytes to sign; without it, the unsigned transaction for a wallet." : "";
+  const answer = await ask(title, { note, fields, ok: creating ? "Create" : act === "external" ? "Add" : "Import" });
   if (!answer || !answer.name) return;
   try {
-    accounts = (await api(creating ? "accounts/create" : "accounts/import", answer)).accounts;
+    accounts = (await api("accounts/" + act, answer)).accounts;
     renderAccounts(); connectStream();
-    status(`${answer.name} ${creating ? "created" : "imported"}. Fund it from the faucet to use it.`, "ok");
+    status(act === "external" ? `${answer.name} added. Its transactions are signed elsewhere.` : `${answer.name} ${creating ? "created" : "imported"}. Fund it from the faucet to use it.`, "ok");
   } catch (e) { status(e.message, "err"); }
 }));
 
