@@ -236,6 +236,7 @@ the keys are unencrypted, in a file only its owner can read.
 | `--port <n>` | Listen on another port |
 | `--local-node` | Allow a node or faucet on this machine or a private network. Without it the server contacts public addresses only. |
 | `--public` | Serve people you do not know. See below. |
+| `--compiles <n>` | With `--public`: how many compiles run at once, 4 unless given. The rest wait in a queue. |
 
 The page shows which network the node is on. On mainnet it shows a warning
 and asks before every signed transaction.
@@ -274,12 +275,16 @@ With `--public` the server keeps no account at all:
   minutes.
 - **The browser asks the faucet itself**, so visitors do not share the
   server's ration.
+- **Visitors do not wait for each other.** Requests are answered side by
+  side. Compiles are the heavy part, so `--compiles` of them run at once
+  (4 unless given) and the others queue: the page shows its place in the
+  queue and carries on by itself when its turn comes. A page that is
+  closed gives up its place.
 
 `--public` cannot be combined with `--local-node`.
 
-The server still listens on 127.0.0.1 only and answers one request at a
-time, so it goes behind a web server that adds TLS, and a long compile or
-transaction holds up the other visitors until it is done. With nginx:
+The server still listens on 127.0.0.1 only, so it goes behind a web server
+that adds TLS. With nginx:
 
 ```nginx
 limit_req_zone $binary_remote_addr zone=hooks:10m rate=2r/s;

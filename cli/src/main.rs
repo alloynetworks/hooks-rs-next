@@ -220,6 +220,10 @@ enum Cmd {
         /// compiling is limited
         #[arg(long, conflicts_with = "local_node")]
         public: bool,
+        /// With --public: how many compiles run at once; the rest wait in
+        /// a queue
+        #[arg(long, default_value_t = 4, requires = "public", value_parser = clap::value_parser!(u8).range(1..=64))]
+        compiles: u8,
     },
 }
 
@@ -452,7 +456,8 @@ fn run(cmd: Cmd, account_file: &Path, external: Option<Signer>, out: &Path) -> R
             hooks_path,
             local_node,
             public,
-        } => serve::serve(port, hooks_path, local_node, public),
+            compiles,
+        } => serve::serve(port, hooks_path, local_node, public, compiles as usize),
     }
 }
 

@@ -15,12 +15,13 @@ use crate::{
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -50,14 +51,22 @@ const MONACO: &[(&str, &[u8])] = monaco![
 /// `(group, name, source)` of every example hook, collected by `build.rs`.
 const TEMPLATES: &[(&str, &str, &str)] = include!(concat!(env!("OUT_DIR"), "/templates.rs"));
 
+/// Each worker has a copy. What the workers share is behind a lock; the
+/// rest is fixed at startup or belongs to the request being answered.
+#[derive(Clone)]
 struct State {
     dir: PathBuf,
     token: String,
     host: String,
     dependency: String,
-    wasm: Option<Vec<u8>>,
+    wasm: Arc<Mutex<Option<Vec<u8>>>>,
     /// Transactions waiting to be signed elsewhere, by request id.
-    pending: HashMap<String, Pending>,
+    pending: Arc<Mutex<HashMap<String, Pending>>>,
+    /// The folders compiles run in, and who waits for one.
+    compiler: Arc<Mutex<Compiler>>,
+    /// One user's tool answers one request at a time: its accounts are a
+    /// file that requests read and rewrite.
+    serial: Arc<Mutex<()>>,
     /// Serving strangers: no account is kept on this machine. The fields
     /// below describe the request being answered, and only then.
     public: bool,
@@ -68,7 +77,76 @@ struct State {
     /// Whether the request's node is Xahau mainnet.
     mainnet: bool,
     /// Network IDs already asked for, by node address.
-    networks: HashMap<String, u64>,
+    networks: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+/// A lock, also after a request panicked while holding it.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct Compiler {
+    /// Project folders no compile is running in.
+    free: Vec<PathBuf>,
+    /// Tickets of the pages waiting for a folder, first come first, and
+    /// when each last asked. A page that stops asking loses its place.
+    queue: VecDeque<(String, Instant)>,
+}
+
+/// A project folder for the length of one compile.
+struct Slot {
+    project: PathBuf,
+    compiler: Arc<Mutex<Compiler>>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        locked(&self.compiler).free.push(self.project.clone());
+    }
+}
+
+enum Turn {
+    Now(Slot),
+    /// Place in the queue, from 1, and the ticket to ask again with.
+    Wait(usize, String),
+}
+
+/// A folder to compile in, or a place in the queue for one.
+fn turn(state: &State, ticket: Option<&str>) -> Result<Turn> {
+    let mut compiler = locked(&state.compiler);
+    compiler
+        .queue
+        .retain(|(_, asked)| asked.elapsed() < QUEUE_PATIENCE);
+    let free = compiler.free.len();
+    let place = ticket.and_then(|t| compiler.queue.iter().position(|(q, _)| q == t));
+    let wait = match place {
+        // Those ahead in the queue have a free folder each: go.
+        Some(place) if place < free => {
+            compiler.queue.remove(place);
+            None
+        }
+        Some(place) => {
+            compiler.queue[place].1 = Instant::now();
+            Some((place, compiler.queue[place].0.clone()))
+        }
+        None if compiler.queue.len() < free => None,
+        None => {
+            if compiler.queue.len() >= MAX_QUEUE {
+                bail!("too many compiles are waiting; try again in a minute");
+            }
+            let mut id = [0u8; 8];
+            getrandom::getrandom(&mut id).map_err(|e| anyhow!("no randomness: {e}"))?;
+            compiler.queue.push_back((hex::encode(id), Instant::now()));
+            Some((compiler.queue.len() - 1, hex::encode(id)))
+        }
+    };
+    Ok(match wait {
+        Some((place, ticket)) => Turn::Wait(place + 1 - free.min(place), ticket),
+        None => Turn::Now(Slot {
+            project: compiler.free.pop().expect("a folder is free"),
+            compiler: state.compiler.clone(),
+        }),
+    })
 }
 
 /// A transaction handed out to be signed elsewhere.
@@ -89,6 +167,10 @@ const MAINNET: u64 = 21337;
 /// A transaction to sign elsewhere is worthless after this long.
 const PENDING_LIFE: Duration = Duration::from_secs(2 * 60 * 60);
 const MAX_PENDING: usize = 2000;
+/// A page waiting for a compile asks again every second or two; one that
+/// has not asked for this long has gone.
+const QUEUE_PATIENCE: Duration = Duration::from_secs(10);
+const MAX_QUEUE: usize = 500;
 /// Public mode: how many accounts a request may carry, how large a source
 /// file may be and how long one compile may take.
 const MAX_CARRIED: usize = 64;
@@ -195,7 +277,13 @@ fn owner_only(path: &Path, mode: u32) -> Result<()> {
     Ok(())
 }
 
-pub fn serve(port: u16, hooks_path: Option<PathBuf>, local_node: bool, public: bool) -> Result<()> {
+pub fn serve(
+    port: u16,
+    hooks_path: Option<PathBuf>,
+    local_node: bool,
+    public: bool,
+    compiles: usize,
+) -> Result<()> {
     let dir = std::env::current_dir()?.join(".hooks-builder");
     fs::create_dir_all(&dir)?;
     // The folder holds secret keys. Files written by an earlier version were
@@ -223,18 +311,31 @@ pub fn serve(port: u16, hooks_path: Option<PathBuf>, local_node: bool, public: b
     getrandom::getrandom(&mut token).map_err(|e| anyhow!("no randomness: {e}"))?;
     let host = format!("127.0.0.1:{port}");
     let server = Server::http(&host).map_err(|e| anyhow!("cannot listen on {host}: {e}"))?;
-    let mut state = State {
+    // One user compiles in one folder. A public site has one per compile
+    // that may run at the same time.
+    let folders: Vec<PathBuf> = (0..if public { compiles } else { 1 })
+        .map(|i| match i {
+            0 => dir.join("project"),
+            i => dir.join(format!("project-{i}")),
+        })
+        .collect();
+    let state = State {
         dir,
         token: hex::encode(token),
         host,
         dependency,
-        wasm: None,
-        pending: HashMap::new(),
+        wasm: Arc::default(),
+        pending: Arc::default(),
+        compiler: Arc::new(Mutex::new(Compiler {
+            free: folders.clone(),
+            queue: VecDeque::new(),
+        })),
+        serial: Arc::default(),
         public,
         carried: Vec::new(),
         changed: false,
         mainnet: false,
-        networks: HashMap::new(),
+        networks: Arc::default(),
     };
 
     println!("serving  http://{}", state.host);
@@ -248,10 +349,20 @@ pub fn serve(port: u16, hooks_path: Option<PathBuf>, local_node: bool, public: b
             .find(|(_, name, _)| *name == "accept")
             .map(|(_, _, source)| *source)
             .context("the accept example is missing")?;
-        match build(&state, accept, None)? {
-            Ok(_) => println!("compiler ready"),
-            Err(e) => bail!("the compiler does not work here: {e}"),
+        for folder in &folders {
+            match build(&state, folder, accept, None)? {
+                Ok(output) if output.status.success() => {}
+                Ok(output) => bail!(
+                    "the compiler does not work here: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+                Err(e) => bail!("the compiler does not work here: {e}"),
+            }
         }
+        println!(
+            "compiler ready: {} at a time, the rest wait in a queue",
+            folders.len()
+        );
     }
     println!(
         "nodes    {}",
@@ -261,21 +372,35 @@ pub fn serve(port: u16, hooks_path: Option<PathBuf>, local_node: bool, public: b
             "public addresses only (--local-node allows local ones)"
         }
     );
-    for mut request in server.incoming_requests() {
-        let (status, content_type, body, policy) = route(&mut state, &mut request);
-        let header = |name: &str, value: &str| {
-            Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
-        };
-        let mut response = Response::from_data(body)
-            .with_status_code(status)
-            .with_header(header("Content-Type", content_type))
-            .with_header(header("X-Content-Type-Options", "nosniff"));
-        if let Some(policy) = policy {
-            response = response
-                .with_header(header("Content-Security-Policy", &policy))
-                .with_header(header("Referrer-Policy", "no-referrer"));
-        }
-        let _ = request.respond(response);
+    // Requests are answered side by side, so that one visitor's compile or
+    // slow node does not hold up the others. More workers than compiles:
+    // the other requests are short.
+    let server = Arc::new(server);
+    let workers: Vec<_> = (0..if public { compiles + 12 } else { 4 })
+        .map(|_| {
+            let (server, mut state) = (server.clone(), state.clone());
+            std::thread::spawn(move || {
+                while let Ok(mut request) = server.recv() {
+                    let (status, content_type, body, policy) = route(&mut state, &mut request);
+                    let header = |name: &str, value: &str| {
+                        Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap()
+                    };
+                    let mut response = Response::from_data(body)
+                        .with_status_code(status)
+                        .with_header(header("Content-Type", content_type))
+                        .with_header(header("X-Content-Type-Options", "nosniff"));
+                    if let Some(policy) = policy {
+                        response = response
+                            .with_header(header("Content-Security-Policy", &policy))
+                            .with_header(header("Referrer-Policy", "no-referrer"));
+                    }
+                    let _ = request.respond(response);
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        let _ = worker.join();
     }
     Ok(())
 }
@@ -379,6 +504,8 @@ fn route(state: &mut State, request: &mut Request) -> Reply {
             state.mainnet = network_of(state, node) == Some(MAINNET);
         }
     }
+    let serial = state.serial.clone();
+    let _one_at_a_time = (!state.public).then(|| locked(&serial));
     // One request must not be able to take the server down for everyone.
     let outcome =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api(state, &url, &body)));
@@ -399,12 +526,13 @@ fn route(state: &mut State, request: &mut Request) -> Reply {
 
 /// The network a node says it is on. Asked once per node address.
 fn network_of(state: &mut State, node: &str) -> Option<u64> {
-    if let Some(id) = state.networks.get(node) {
+    if let Some(id) = locked(&state.networks).get(node) {
         return Some(*id);
     }
     let id = rpc(node, "server_info", json!({})).ok()?["info"]["network_id"].as_u64()?;
-    if state.networks.len() < 1000 {
-        state.networks.insert(node.to_string(), id);
+    let mut networks = locked(&state.networks);
+    if networks.len() < 1000 {
+        networks.insert(node.to_string(), id);
     }
     Some(id)
 }
@@ -438,10 +566,10 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             })).collect::<Vec<_>>(),
             "accounts": public_accounts(state)?,
             "transaction_types": xrpl::TRANSACTION_TYPES.iter().map(|(n, _)| n).collect::<Vec<_>>(),
-            "compiled": state.wasm.as_ref().map(Vec::len),
+            "compiled": locked(&state.wasm).as_ref().map(Vec::len),
             "public": state.public,
         })),
-        "/api/compile" => compile(state, text(body, "source")?),
+        "/api/compile" => compile(state, text(body, "source")?, body["ticket"].as_str()),
         "/api/wasm/inspect" => {
             // A compiled hook the user picked from disk: what it is, and
             // what the ledger would object to, before anything is paid.
@@ -513,26 +641,39 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
         "/api/external/submit" => {
             // The signature, or the whole signed transaction, came back.
             let id = text(body, "id")?;
-            let pending = state.pending.get(id).context("unknown request")?;
+            // The request is taken out while it is tried, so that no other
+            // worker sends it too, and put back if it can be signed again.
+            let pending = locked(&state.pending)
+                .remove(id)
+                .context("unknown request")?;
             let opt = |key: &str| body[key].as_str().map(str::trim).filter(|s| !s.is_empty());
-            let blob = match (opt("signed_blob"), opt("signature")) {
-                (Some(blob), _) => {
-                    hex::decode(blob).context("the signed transaction is hex")?;
-                    blob.to_uppercase()
+            let sent = (|| -> Result<Value> {
+                let blob = match (opt("signed_blob"), opt("signature")) {
+                    (Some(blob), _) => {
+                        hex::decode(blob).context("the signed transaction is hex")?;
+                        blob.to_uppercase()
+                    }
+                    (None, Some(signature)) => pending.unsigned.with_signature(signature)?,
+                    (None, None) => bail!("paste the signature or the signed transaction"),
+                };
+                let result = submit(text(body, "rpc")?, &blob)?;
+                let code = result["engine_result"].as_str().unwrap_or("");
+                // A transaction the node did not take can be signed again.
+                if !(code == "tesSUCCESS" || code.starts_with("tec") || code.starts_with("ter")) {
+                    bail!(
+                        "the node refused it: {code} {}",
+                        result["engine_result_message"].as_str().unwrap_or("")
+                    );
                 }
-                (None, Some(signature)) => pending.unsigned.with_signature(signature)?,
-                (None, None) => bail!("paste the signature or the signed transaction"),
+                Ok(result)
+            })();
+            let result = match sent {
+                Ok(result) => result,
+                Err(e) => {
+                    locked(&state.pending).insert(id.to_string(), pending);
+                    return Err(e);
+                }
             };
-            let result = submit(text(body, "rpc")?, &blob)?;
-            let code = result["engine_result"].as_str().unwrap_or("");
-            // A transaction the node did not take can be signed again.
-            if !(code == "tesSUCCESS" || code.starts_with("tec") || code.starts_with("ter")) {
-                bail!(
-                    "the node refused it: {code} {}",
-                    result["engine_result_message"].as_str().unwrap_or("")
-                );
-            }
-            let pending = state.pending.remove(id).expect("looked up above");
             let mut answer = json!({ "fee": pending.fee, "result": summary(&result) });
             // The staged copy of the code has served once the install is in
             // a ledger.
@@ -551,7 +692,8 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
         }
         "/api/external/forget" => {
             // The page gave up: drop the request and the staged code.
-            if let Some(pending) = state.pending.remove(text(body, "id")?) {
+            let pending = locked(&state.pending).remove(text(body, "id")?);
+            if let Some(pending) = pending {
                 if let Some((rpc_url, staging)) = pending.staged {
                     let _ = find_account(state, &staging).and_then(|a| unstage(&rpc_url, &a));
                 }
@@ -626,7 +768,9 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             };
             let wasm = match sent {
                 Some(sent) => sent,
-                None => state.wasm.clone().context("compile a hook first")?,
+                None => locked(&state.wasm)
+                    .clone()
+                    .context("compile a hook first")?,
             };
             let wasm = &wasm;
             let rpc_url = text(body, "rpc")?;
@@ -1258,11 +1402,12 @@ fn request(
             "last_ledger": unsigned.last_ledger,
         },
     });
-    state.pending.retain(|_, p| p.made.elapsed() < PENDING_LIFE);
-    if state.pending.len() >= MAX_PENDING {
+    let mut waiting = locked(&state.pending);
+    waiting.retain(|_, p| p.made.elapsed() < PENDING_LIFE);
+    if waiting.len() >= MAX_PENDING {
         bail!("too many transactions are waiting to be signed; try again later");
     }
-    state.pending.insert(
+    waiting.insert(
         id,
         Pending {
             made: Instant::now(),
@@ -1302,10 +1447,10 @@ fn write_if_changed(path: &Path, contents: &str) -> Result<()> {
 /// Runs cargo on a source file. `Ok(Err(..))` is a refusal to build it.
 fn build(
     state: &State,
+    project: &Path,
     source: &str,
     limit: Option<Duration>,
 ) -> Result<std::result::Result<std::process::Output, String>> {
-    let project = state.dir.join("project");
     write_if_changed(
         &project.join("Cargo.toml"),
         &format!(
@@ -1331,7 +1476,7 @@ fn build(
             TARGET,
             "--message-format=json",
         ])
-        .current_dir(&project);
+        .current_dir(project);
     let Some(limit) = limit else {
         return Ok(Ok(cargo.output().context("could not run cargo")?));
     };
@@ -1379,7 +1524,7 @@ fn build(
     }))
 }
 
-fn compile(state: &mut State, source: &str) -> Result<Value> {
+fn compile(state: &mut State, source: &str, ticket: Option<&str>) -> Result<Value> {
     let refused = |summary: String| json!({ "ok": false, "diagnostics": [], "summary": summary });
     if state.public {
         if source.len() > MAX_SOURCE {
@@ -1393,11 +1538,17 @@ fn compile(state: &mut State, source: &str) -> Result<Value> {
             )));
         }
     }
-    let output = match build(state, source, state.public.then_some(COMPILE_LIMIT))? {
+    // All folders busy: the page is told its place and asks again.
+    let slot = match turn(state, ticket)? {
+        Turn::Now(slot) => slot,
+        Turn::Wait(place, ticket) => return Ok(json!({ "queued": place, "ticket": ticket })),
+    };
+    let project = &slot.project;
+    let limit = state.public.then_some(COMPILE_LIMIT);
+    let output = match build(state, project, source, limit)? {
         Ok(output) => output,
         Err(why) => return Ok(refused(why)),
     };
-    let project = state.dir.join("project");
 
     let mut diagnostics = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -1423,7 +1574,7 @@ fn compile(state: &mut State, source: &str) -> Result<Value> {
         }));
     }
     if !output.status.success() {
-        state.wasm = None;
+        *locked(&state.wasm) = None;
         let stderr = String::from_utf8_lossy(&output.stderr);
         let last = stderr
             .lines()
@@ -1454,7 +1605,7 @@ fn compile(state: &mut State, source: &str) -> Result<Value> {
         "wasm": hex::encode(&cleaned),
     });
     // The last build is kept for the pages of one user, never for strangers.
-    state.wasm = (!state.public).then_some(cleaned);
+    *locked(&state.wasm) = (!state.public).then_some(cleaned);
     Ok(response)
 }
 

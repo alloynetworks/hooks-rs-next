@@ -338,7 +338,14 @@ async function rawApi(path, body) {
    unsigned transaction instead of a result. The page shows what to sign and
    takes the signature, or the whole signed transaction, back to the server. */
 async function api(path, body) {
-  const data = await rawApi(path, body);
+  let data = await rawApi(path, body);
+  // A busy site compiles a few at a time: the others hold a place in the
+  // queue and ask again until it is their turn.
+  while (data && data.queued) {
+    status(`The compiler is busy. You are number ${data.queued} in the queue; this page will carry on by itself.`, "busy");
+    await new Promise((r) => setTimeout(r, 1500));
+    data = await rawApi(path, { ...body, ticket: data.ticket });
+  }
   return data && data.external ? signElsewhere(data.external, body) : data;
 }
 function signElsewhere(x, body) {
