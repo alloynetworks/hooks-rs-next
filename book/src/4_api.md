@@ -10,7 +10,7 @@ module has a matching example in `hooks/examples`.
 | `otxn` | The triggering transaction | `otxn_inspect.rs` |
 | `slot` | Handles to ledger objects and their fields | `slot_balance.rs` |
 | `float` | XFL decimal arithmetic (`Xfl`) | `float_math.rs` |
-| `etxn`, `txn` | Emitting transactions | `emit_payment.rs` |
+| `etxn`, `txn` | Emitting transactions | `emit_payment.rs`, `claim_reward_cron.rs` |
 | `util` | Addresses, hashing, signatures, keylets | `util_keylet.rs` |
 | `sto` | Editing serialized objects in memory | `sto_edit.rs` |
 | `hook` | The hook itself and its chain | `hook_context.rs` |

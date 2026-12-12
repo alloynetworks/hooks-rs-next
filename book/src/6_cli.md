@@ -45,6 +45,7 @@ hooks deploy --hook-on PAYMENT,INVOKE
 | `--rpc` | `https://xahau-test.net` | JSON-RPC endpoint of a node |
 | `--fee` | asked from the node | Fee in drops |
 | `--example` | | Deploy an example instead of the library |
+| `--collect` | | Install with the collect flag, so the hook also runs on transactions that only touch the account, such as its Cron |
 
 Deploying sends a SetHook transaction that replaces the hook at the chosen
 position on the account. `hooks remove --position <n>` deletes the hook
@@ -70,6 +71,9 @@ how many transactions it emitted, and how many state entries the transaction cre
 | `invoke` | Invoke, to the account itself or to `--to` |
 | `trust` | TrustSet: sets the limit of a trust line to `--amount` |
 | `signers` | SignerListSet: replaces the account's signer list |
+| `account-set` | AccountSet: sets or clears one account flag |
+| `cron-set` | CronSet: schedules the account's Cron, or removes the schedule |
+| `claim-reward` | ClaimReward: opts in to rewards or claims them; `--unset` opts out |
 
 | Option | Meaning |
 | --- | --- |
@@ -81,8 +85,37 @@ how many transactions it emitted, and how many state entries the transaction cre
 | `--blob <hex>` | Blob of an `invoke` |
 | `--signer <address:weight>` | A signer for `signers`; repeatable; none removes the list |
 | `--quorum <n>` | Quorum for `signers` |
+| `--set-flag <n>` `--clear-flag <n>` | The flag for `account-set` |
+| `--start-time <n>` | When the Cron first fires, for `cron-set`: seconds since 2000, 0 for now |
+| `--delay-seconds <n>` `--repeat-count <n>` | Seconds between firings, and how many more times (at most 256) |
+| `--unset` | Removes the schedule (`cron-set`) or leaves rewards (`claim-reward`) |
 | `--param name=value` | A hook parameter; repeatable; prefix with `0x` for hex |
 | `--rpc <url>` | Node to use |
+
+### A hook that runs on a schedule
+
+Some hooks need settings on the account besides the hook itself.
+`claim_reward_cron.rs` claims the account's rewards each time its Cron
+fires, and needs three transactions, in this order:
+
+```bash
+hooks send account-set --set-flag 11
+```
+
+```bash
+hooks deploy --example claim_reward_cron --hook-on CRON --collect
+```
+
+```bash
+hooks send cron-set --start-time 0 --delay-seconds 2603580 --repeat-count 256
+```
+
+Flag 11 and `--collect` together let the hook run on the Cron, which no
+one sends. Use `--start-time 0` for an account that never opted in to
+rewards; otherwise use its `RewardTime` plus 2603580. The key is read from
+the account file, so none of this needs the web interface. In the web
+interface the same three steps are listed above the Deploy form when the
+hook is open, and the Test tab sends AccountSet, CronSet and ClaimReward.
 
 To test a hook as a third party would, create a second account and send
 from it:
@@ -109,7 +142,8 @@ Starts a local workbench at `http://127.0.0.1:4300`:
   depth and execution budget.
 - **Deploy**: trigger types, namespace, position, install parameters and
   grants for the compiled hook.
-- **Test**: send a Payment, Invoke or TrustSet with hook parameters.
+- **Test**: send a Payment, Invoke, TrustSet, AccountSet, CronSet or
+  ClaimReward, with hook parameters.
 - **Fees**: each build shows what the hook costs, about 500 drops per byte
   to install and its worst-case budget in drops on every transaction it
   fires on, paid by that transaction's sender. **Estimate fee** under Deploy

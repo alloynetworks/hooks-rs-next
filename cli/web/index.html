@@ -140,6 +140,11 @@
   .field .line { display: flex; gap: 6px; align-items: center; }
   .field .line > input, .field .line > select { flex: 1; }
   .hint { color: var(--dim); font-size: 11px; margin: 4px 0 0; }
+  .check { display: flex; gap: 6px; align-items: baseline; font-size: 12px; }
+  .check input { flex: none; }
+  .setup { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0 0 12px; }
+  .setup ol { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+  .setup li { margin: 2px 0; }
   .types { display: flex; flex-wrap: wrap; gap: 5px; }
   .types label { border: 1px solid var(--line); border-radius: 99px; padding: 2px 9px; font: 11px var(--mono); cursor: pointer; color: var(--dim); }
   .types label:has(input:checked) { border-color: var(--patina); color: var(--patina); }
@@ -275,6 +280,7 @@
 
     <div class="view on" id="v-deploy"><div class="scroll">
       <p class="hint" id="compiled-note" style="margin:0 0 12px"></p>
+      <div class="setup" id="setup" hidden><span class="label">Setup for this hook</span><ol id="setup-steps"></ol><p class="hint" id="setup-after"></p></div>
       <div class="field"><label class="label" for="d-account">Install on account</label><div class="line"><select id="d-account" class="account-select"></select></div></div>
       <div class="field"><span class="label">Fires on</span>
         <div class="types" id="types"></div>
@@ -283,6 +289,9 @@
       <div class="two">
         <div class="field"><label class="label" for="d-namespace">Namespace</label><div class="line"><input id="d-namespace" type="text" value="default" spellcheck="false"></div></div>
         <div class="field"><label class="label" for="d-position">Position</label><div class="line"><input id="d-position" type="number" min="0" max="9" value="0"></div></div>
+      </div>
+      <div class="field"><label class="check"><input type="checkbox" id="d-collect"> Collect: also run on transactions that only touch the account, such as its Cron</label>
+        <p class="hint">The account needs flag 11 as well (Test tab, AccountSet).</p>
       </div>
       <div class="field"><span class="label">Install parameters</span>
         <div id="d-params"></div>
@@ -297,7 +306,7 @@
 
     <div class="view" id="v-test"><div class="scroll">
       <div class="two">
-        <div class="field"><label class="label" for="t-type">Transaction</label><div class="line"><select id="t-type"><option>Payment</option><option>Invoke</option><option value="TrustSet">TrustSet (trust line)</option></select></div></div>
+        <div class="field"><label class="label" for="t-type">Transaction</label><div class="line"><select id="t-type"><option>Payment</option><option>Invoke</option><option value="TrustSet">TrustSet (trust line)</option><option value="AccountSet">AccountSet (account flag)</option><option value="CronSet">CronSet (schedule)</option><option value="ClaimReward">ClaimReward</option></select></div></div>
         <div class="field"><label class="label" for="t-account">From</label><div class="line"><select id="t-account" class="account-select"></select></div></div>
       </div>
       <div class="field" id="t-destination-row"><label class="label" for="t-destination">Destination</label><div class="line"><input id="t-destination" type="text" list="known" placeholder="r…" spellcheck="false"><datalist id="known"></datalist></div></div>
@@ -308,6 +317,26 @@
       <div class="two" id="t-payment-extra">
         <div class="field"><label class="label" for="t-tag">Source tag</label><div class="line"><input id="t-tag" type="number" min="0" placeholder="none"></div></div>
         <div class="field"><label class="label" for="t-invoice">Invoice ID</label><div class="line"><input id="t-invoice" type="text" placeholder="64 hex digits" spellcheck="false"></div></div>
+      </div>
+      <div class="field" id="t-flag-row" hidden><label class="label" for="t-flag">Account flag</label>
+        <div class="line"><select id="t-flag-op" style="flex:0 0 96px" aria-label="Set or clear"><option value="set">Set</option><option value="clear">Clear</option></select><input id="t-flag" type="number" min="1" value="11" aria-label="Flag number"></div>
+        <p class="hint">11 lets hooks on this account run on transactions that only touch it, such as its Cron.</p>
+      </div>
+      <div id="t-cron-row" hidden>
+        <div class="field"><label class="check"><input type="checkbox" id="t-cron-unset"> Remove the schedule</label></div>
+        <div id="t-cron-fields">
+          <div class="field"><label class="label" for="t-cron-start">Start time (seconds since 2000, 0 for now)</label>
+            <div class="line"><input id="t-cron-start" type="number" min="0" value="0"><button class="btn small" id="t-cron-suggest" type="button">Next reward claim</button></div>
+            <p class="hint" id="t-cron-note"></p>
+          </div>
+          <div class="two">
+            <div class="field"><label class="label" for="t-cron-delay">Delay (seconds)</label><div class="line"><input id="t-cron-delay" type="number" min="0" value="2603580"></div></div>
+            <div class="field"><label class="label" for="t-cron-repeat">Repeat (up to 256)</label><div class="line"><input id="t-cron-repeat" type="number" min="0" max="256" value="256"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="field" id="t-reward-row" hidden><label class="check"><input type="checkbox" id="t-reward-out"> Opt out of rewards</label>
+        <p class="hint">Without this, the transaction opts the account in, or claims what has accrued.</p>
       </div>
       <div class="field" id="t-blob-row" hidden><label class="label" for="t-blob">Blob (hex)</label><div class="line"><input id="t-blob" type="text" spellcheck="false" placeholder="none"></div></div>
       <div class="field"><span class="label">Hook parameters</span>
@@ -516,7 +545,7 @@ $("clear-console").onclick = () => {
 /* Ported hooks document their parameters as `- \`NAME\` (8 bytes): what it is`. */
 function readHints(source) {
   const header = source.split("\n").filter((l) => l.startsWith("//!")).map((l) => l.replace(/^\/\/! ?/, "")).join("\n");
-  const hints = { install: [], tx: [], on: [] };
+  const hints = { install: [], tx: [], on: [], collect: false, setup: [], after: "" };
   const re = /^- `(\w+)` \(([^)]*)\):?\s*([\s\S]*?)(?=\n- `|\n\s*\n|$)/gm;
   for (let m; (m = re.exec(header));) {
     const [, name, shape, why] = m;
@@ -532,7 +561,13 @@ function readHints(source) {
     (install ? hints.install : hints.tx).push({ name, type, bytes, why: (shape + ": " + why.replace(/\s+/g, " ").trim()).replace(/: $/, "") });
   }
   const on = header.match(/Install on:([^\n]*(?:\n(?!\s*\n|- `|[A-Z][a-z]+ parameters?:)[^\n]*)?)/i);
-  if (on) for (const [word, type] of [["payment", "PAYMENT"], ["invoke", "INVOKE"]]) if (new RegExp(word, "i").test(on[1])) hints.on.push(type);
+  if (on) for (const [word, type] of [["payment", "PAYMENT"], ["invoke", "INVOKE"], ["cron", "CRON"]]) if (new RegExp(word, "i").test(on[1])) hints.on.push(type);
+  hints.collect = !!on && /collect/i.test(on[1]);
+  /* `Setup:` and a numbered list: what the account needs around the hook. */
+  const setup = header.match(/^Setup:\n((?:.+\n?)+)/m);
+  if (setup) hints.setup = setup[1].split(/\n(?=\d+\. )/).map((s) => s.replace(/^\d+\.\s*/, "").replace(/\s+/g, " ").trim()).filter(Boolean);
+  const after = header.match(/^To stop:(?:.+\n?)+/m);
+  if (after) hints.after = after[0].replace(/\s+/g, " ").trim();
   return hints;
 }
 
@@ -593,7 +628,15 @@ function applyHints() {
   }
   hintedFor = file;
   const on = hints.on.length ? hints.on : ownTypes;
-  document.querySelectorAll("#types input").forEach((c) => c.checked = on.includes(c.value));
+  document.querySelectorAll("#types input").forEach((c) => {
+    c.checked = on.includes(c.value);
+    if (c.checked && c.closest(".more")) c.closest(".more").hidden = false;
+  });
+  $("d-collect").checked = hints.collect;
+  $("setup").hidden = !hints.setup.length;
+  $("setup-steps").textContent = "";
+  for (const step of hints.setup) $("setup-steps").appendChild(el("li", { textContent: step }));
+  $("setup-after").textContent = hints.after;
 }
 $("add-grant").onclick = () => {
   const row = el("div", { className: "grant" },
@@ -924,7 +967,7 @@ async function deployBody() {
   // Always install what is in the open tab, as it is now.
   if (!fresh()) { await compile(); if (!fresh()) throw new Error(`${files[active].name}.rs did not compile`); }
   if (!hook_on.length) throw new Error("choose at least one transaction type under Fires on");
-  return { rpc: rpc(), wasm: lastWasm, address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee };
+  return { rpc: rpc(), wasm: lastWasm, address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee, collect: $("d-collect").checked };
 }
 async function install() {
   try {
@@ -963,32 +1006,67 @@ $("quote-test").onclick = (e) => quote(e.currentTarget, $("t-quote"), async () =
 });
 for (const [view, box] of [["v-deploy", "d-quote"], ["v-test", "t-quote"]])
   for (const event of ["input", "change"]) $(view).addEventListener(event, () => { $(box).textContent = ""; });
+/* Transactions on the sender's own account: no destination, no amount. */
+const OWN_ACCOUNT = ["AccountSet", "CronSet", "ClaimReward"];
 function testForm() {
   const type = $("t-type").value, issued = $("t-asset").value === "issued" || type === "TrustSet";
-  $("t-destination-row").hidden = type === "TrustSet";
-  $("t-amount-row").hidden = type === "Invoke";
+  const own = OWN_ACCOUNT.includes(type);
+  $("t-destination-row").hidden = type === "TrustSet" || own;
+  $("t-amount-row").hidden = type === "Invoke" || own;
+  $("t-flag-row").hidden = type !== "AccountSet";
+  $("t-cron-row").hidden = type !== "CronSet";
+  $("t-cron-fields").hidden = $("t-cron-unset").checked;
+  $("t-reward-row").hidden = type !== "ClaimReward";
   $("t-payment-extra").style.display = type === "Payment" ? "" : "none";
   $("t-blob-row").hidden = type !== "Invoke";
   $("t-asset").hidden = type === "TrustSet";
   $("t-issued").hidden = !issued;
   $("t-amount-label").textContent = type === "TrustSet" ? "Limit" : "Amount";
 }
-$("t-type").onchange = testForm; $("t-asset").onchange = testForm;
+$("t-type").onchange = testForm; $("t-asset").onchange = testForm; $("t-cron-unset").onchange = testForm;
+/* Rewards can be claimed 2,599,980 seconds after the last claim; an hour is
+   added so the Cron never fires early. */
+const REWARD_DELAY = 2599980, RIPPLE_EPOCH = 946684800;
+$("t-cron-suggest").onclick = async () => {
+  try {
+    const address = $("t-account").value;
+    if (!address) throw new Error("create an account first (Accounts tab)");
+    const info = await api("accounts/info", { rpc: rpc(), address });
+    if (info.reward_time == null) {
+      $("t-cron-start").value = 0;
+      $("t-cron-note").textContent = `${nameOf(address)} has not opted in to rewards: start now (0), and the first Cron opts it in.`;
+    } else {
+      const start = Number(info.reward_time) + REWARD_DELAY + 3600;
+      $("t-cron-start").value = start;
+      $("t-cron-note").textContent = `${nameOf(address)} can claim again an hour before ${new Date((start + RIPPLE_EPOCH) * 1000).toLocaleString()}.`;
+    }
+  } catch (e) { status(e.message, "err"); }
+};
 /* The transaction as the Test tab describes it. */
 async function testBody() {
   const type = $("t-type").value, address = $("t-account").value;
-  const destination = type === "TrustSet" ? "" : $("t-destination").value.trim();
+  const own = OWN_ACCOUNT.includes(type);
+  const destination = type === "TrustSet" || own ? "" : $("t-destination").value.trim();
   const issued = !$("t-issued").hidden;
   if (!address) throw new Error("create an account first (Accounts tab)");
   const amount = $("t-amount").value.trim();
   const body = { rpc: rpc(), type, address, destination, params: await readParams("t-params") };
-  if (type !== "Invoke") {
+  if (type === "AccountSet") body[$("t-flag-op").value === "set" ? "set_flag" : "clear_flag"] = $("t-flag").value.trim();
+  if (type === "CronSet") {
+    if ($("t-cron-unset").checked) body.unset = true;
+    else Object.assign(body, { start_time: $("t-cron-start").value.trim(), delay_seconds: $("t-cron-delay").value.trim(), repeat_count: $("t-cron-repeat").value.trim() });
+  }
+  if (type === "ClaimReward") body.opt_out = $("t-reward-out").checked;
+  if (type !== "Invoke" && !own) {
     if (issued) Object.assign(body, { amount, currency: $("t-currency").value.trim(), issuer: $("t-issuer").value.trim() });
     else body.drops = Math.round(Number(amount) * 1e6);
   }
   if (type === "Payment") Object.assign(body, { source_tag: $("t-tag").value.trim(), invoice_id: $("t-invoice").value.trim() });
   if (type === "Invoke") body.blob = $("t-blob").value.trim();
-  const what = type === "Invoke" ? "" : ` ${amount} ${issued ? $("t-currency").value.trim() : "XAH"}`;
+  let what = type === "Invoke" ? "" : ` ${amount} ${issued ? $("t-currency").value.trim() : "XAH"}`;
+  if (type === "AccountSet") what = ` (${$("t-flag-op").value} flag ${$("t-flag").value.trim()})`;
+  if (type === "CronSet") what = body.unset ? " (remove the schedule)" : ` (start ${body.start_time}, every ${body.delay_seconds} s, ${body.repeat_count} times)`;
+  if (type === "ClaimReward") what = body.opt_out ? " (opt out)" : "";
   return { body, type, address, destination, what };
 }
 async function sendTest() {

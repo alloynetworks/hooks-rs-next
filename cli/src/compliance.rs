@@ -620,6 +620,39 @@ impl Policy {
         state
     }
 
+    /// Makes `stand_in` the issuer of every issued asset in the policy, so
+    /// that a test run can send payments in them: the real issuer's key is
+    /// not at hand, and a hook only compares the issuer's bytes. Returns the
+    /// issuers replaced, or `None`, leaving the policy as it was, if two
+    /// assets of the policy would become one.
+    pub fn stand_in(&mut self, stand_in: &AccountId) -> Option<Vec<String>> {
+        let mut rules = self.rules.clone();
+        let (mut before, mut after) = (BTreeSet::new(), BTreeSet::new());
+        let mut replaced = BTreeSet::new();
+        let mut swap = |a: &mut Asset| {
+            if let Asset::Issued { currency, issuer } = a {
+                before.insert((*currency, *issuer));
+                if issuer != stand_in {
+                    replaced.insert(xrpl::encode_address(issuer));
+                    *issuer = *stand_in;
+                }
+                after.insert((*currency, *issuer));
+            }
+        };
+        for r in &mut rules {
+            match &mut r.kind {
+                Kind::AmountLimit { asset, .. } | Kind::Approval { asset, .. } => swap(asset),
+                Kind::AssetLimit { allowed } => allowed.iter_mut().for_each(&mut swap),
+                _ => {}
+            }
+        }
+        if after.len() != before.len() {
+            return None;
+        }
+        self.rules = rules;
+        Some(replaced.into_iter().collect())
+    }
+
     /// Every freeze switch as the policy wants it: tag to on or off.
     pub fn switches(&self) -> Value {
         let map: serde_json::Map<String, Value> = self
@@ -1728,6 +1761,7 @@ pub fn cases(
     counterparty: &AccountId,
     time: u64,
     ledger_only: bool,
+    issued_on_ledger: bool,
 ) -> Value {
     let applies = |rule: &Rule, out: bool| match rule.direction {
         Direction::Both => true,
@@ -2072,6 +2106,11 @@ pub fn cases(
     };
     // An approval can be sent on a ledger only by an account with a key.
     let finish = |case: &mut Case| {
+        // The counterparty can issue its own currencies on a test ledger.
+        let own = matches!(&case.tx.amount, Some(Amount::Issued { issuer, .. }) if issuer == counterparty);
+        if issued_on_ledger && own && case.local_only == Some(ISSUED_ONLY_LOCAL) {
+            case.local_only = None;
+        }
         let stranger = due(&case.tx).iter().any(|(tag, approver, _)| {
             case.unapproved != Some(*tag) && approver != me && approver != counterparty
         });
@@ -2262,7 +2301,51 @@ pub fn cases(
             }
         }
     }
-    json!({ "cases": out, "notes": notes, "state": state.to_json() })
+    // What the run needs of the counterparty's currencies: a trust line
+    // per currency that an accepted payment moves, wide enough for all of
+    // them, and enough of it on the regulated account to pay out.
+    let mut lines: BTreeMap<String, (u128, u128)> = BTreeMap::new();
+    let (me_text, issuer_text) = (xrpl::encode_address(me), xrpl::encode_address(counterparty));
+    for case in &out {
+        let tx = &case["tx"];
+        if case["expected"]["verdict"] != "accept" || tx["issuer"] != issuer_text.as_str() {
+            continue;
+        }
+        let (Some(currency), Some(amount)) = (tx["currency"].as_str(), tx["amount"].as_str())
+        else {
+            continue;
+        };
+        let whole = amount.split('.').next().unwrap_or("0");
+        let units = whole
+            .parse::<u128>()
+            .unwrap_or(u128::MAX >> 8)
+            .saturating_add(1);
+        let line = lines.entry(currency.to_string()).or_default();
+        line.0 = line.0.saturating_add(units);
+        if tx["account"] == me_text.as_str() {
+            line.1 = line.1.saturating_add(units);
+        }
+    }
+    // Round numbers, so that they fit an issued amount's 16 digits.
+    let round_up = |n: u128| {
+        let mut p: u128 = 1;
+        while p < n && p < u128::MAX / 10 {
+            p *= 10;
+        }
+        p.to_string()
+    };
+    let trust: Vec<Value> = lines
+        .iter()
+        .map(|(currency, (moved, paid_out))| {
+            json!({
+                "currency": currency,
+                "issuer": issuer_text,
+                "limit": round_up(moved.saturating_mul(100).max(1_000_000_000)),
+                "fund": if *paid_out > 0 { json!(round_up(*paid_out)) } else { Value::Null },
+            })
+        })
+        .collect();
+    json!({ "cases": out, "notes": notes, "state": state.to_json(), "trust": trust })
 }
 
 // ----------------------------------------------------------- ledger reads
@@ -2620,7 +2703,7 @@ mod tests {
         ]));
         let me = xrpl::decode_address(ME).unwrap();
         let other = xrpl::decode_address(OTHER).unwrap();
-        let run = cases(&p, &me, &other, 0, false);
+        let run = cases(&p, &me, &other, 0, false, false);
         let labels: Vec<&str> = run["cases"]
             .as_array()
             .unwrap()
@@ -2778,7 +2861,7 @@ mod tests {
         assert!(!evaluate(&p, &me, &eurq("2500.5", OTHER), &mut state, 0).accept);
         assert!(source(&p).contains("if (issued && eq20(currency, &["));
 
-        let run = cases(&p, &me, &other, 0, false);
+        let run = cases(&p, &me, &other, 0, false, false);
         let labels: Vec<String> = run["cases"]
             .as_array()
             .unwrap()
@@ -2796,6 +2879,52 @@ mod tests {
             "{labels:?}"
         );
         assert!(labels.contains(&"\"R3: approved payment\" accept".to_string()));
+    }
+
+    #[test]
+    fn a_stand_in_issuer_puts_issued_cases_on_the_ledger() {
+        const ISSUER: &str = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe";
+        let rules = json!([
+            { "tag": 1, "kind": "asset_limit", "direction": "both",
+              "allowed": [{ "currency": "EURQ", "issuer": ISSUER }] },
+            { "tag": 2, "kind": "amount_limit", "direction": "out", "max": "500",
+              "asset": { "currency": "EURQ", "issuer": ISSUER } },
+            { "tag": 3, "kind": "approval", "direction": "out", "above": "100", "approver": OTHER,
+              "asset": { "currency": "EURQ", "issuer": ISSUER } },
+        ]);
+        let me = xrpl::decode_address(ME).unwrap();
+        let other = xrpl::decode_address(OTHER).unwrap();
+        // With the real issuer nothing in EURQ can be sent.
+        let real = policy(rules.clone());
+        assert!(cases(&real, &me, &other, 0, true, true)["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["tx"]["currency"] == "XAH"));
+        let mut test = policy(rules);
+        assert_eq!(test.stand_in(&other).unwrap(), [ISSUER]);
+        assert!(test.stand_in(&other).unwrap().is_empty());
+        let run = cases(&test, &me, &other, 0, true, true);
+        let list = run["cases"].as_array().unwrap();
+        assert!(list.iter().any(|c| c["label"] == "R3: approved payment"));
+        assert!(list
+            .iter()
+            .any(|c| c["label"] == "R2: amount just above the maximum"));
+        assert!(list.iter().all(|c| c["local_only"].is_null()));
+        assert!(list
+            .iter()
+            .filter(|c| c["tx"]["currency"] != "XAH")
+            .all(|c| c["tx"]["issuer"] == OTHER));
+        // One compliant payment of 1 each way and the approved 100 out.
+        assert_eq!(run["trust"][0]["issuer"], OTHER);
+        assert_eq!(run["trust"][0]["fund"], "1000");
+        assert!(source(&test).contains(&bytes(&other)));
+
+        // Two assets that differ only by issuer cannot share a stand-in.
+        let mut twins = policy(json!([{ "tag": 1, "kind": "asset_limit", "allowed": [
+            { "currency": "USD", "issuer": ISSUER }, { "currency": "USD", "issuer": ME },
+        ]}]));
+        assert!(twins.stand_in(&other).is_none());
     }
 
     #[test]

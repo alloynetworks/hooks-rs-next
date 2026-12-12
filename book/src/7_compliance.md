@@ -59,10 +59,19 @@ reason is on the ledger in the transaction's metadata.
   result (verdict, return code, message) with the prediction. The hook is
   removed afterwards. What a case needs beforehand (a list entry, a switch,
   an approval) is put there with the hook's own maintenance transactions.
-  Cases this tool cannot send are simulated only: issued-currency,
-  cross-currency and partial payments, transaction types other than Payment
-  and Invoke, amounts above 100 XAH, and approvals by an account that is
-  not one of the two test accounts.
+  Cases this tool cannot send are simulated only: cross-currency and
+  partial payments, transaction types other than Payment and Invoke, XAH
+  amounts above 100, and approvals by an account that is not one of the
+  two test accounts.
+
+  Issued-currency cases are sent with the counterparty standing in as the
+  issuer, because the real issuer's key is not at hand. The test hook is
+  the policy's hook with the issuer addresses swapped and nothing else
+  changed. The run opens a trust line from the regulated account to the
+  counterparty for each currency, issues what the outgoing cases need, and
+  afterwards hands the rest back and closes the lines it opened. If two
+  assets of the policy differ only by issuer, they cannot share a stand-in
+  and issued-currency cases stay simulated.
 - **One transaction.** Describe a transaction and see each rule's outcome.
 - **Replay by hash.** Fetches a validated transaction from the testnet or,
   read only, from mainnet, and evaluates it as if the policy had been on its

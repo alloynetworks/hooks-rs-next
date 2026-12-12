@@ -186,7 +186,7 @@
     </nav>
 
     <div class="view on" id="v-run">
-      <p>Runs test transactions that try every rule: one that complies, then one that breaks each rule in turn. The simulation needs no ledger. The testnet run sends the same transactions to the compiled hook and compares.</p>
+      <p>Runs test transactions that try every rule: one that complies, then one that breaks each rule in turn. The simulation needs no ledger. The testnet run sends the same transactions to the compiled hook and compares; for issued currencies the counterparty stands in as the issuer.</p>
       <div class="field">
         <label for="me">Regulated account</label><select id="me"></select>
         <label for="other">Counterparty</label><select id="other"></select>
@@ -714,18 +714,37 @@ $("run-ledger").onclick = (e) => working(e.target, async () => {
   if (!held($("me").value) || !held($("other").value)) throw new Error("Both accounts must be ones this tool holds keys for. Add test accounts in the workbench.");
   const logBox = $("run-log"); logBox.hidden = false; logBox.textContent = "";
   const log = (line) => { logBox.textContent += line + "\n"; logBox.scrollTop = logBox.scrollHeight; };
-  const { run, me } = await runCases(true);
-  const hook = await build();
+  const { run, me, other } = await runCases(true);
+  let hook = await build();
   await addFees(run);
   const hookOn = generated.hook_on;
-  log(`Installing the hook on ${short(me)} in a fresh namespace…`);
-  const dep = await api("deploy", { rpc: rpc(), address: me, wasm: hook.wasm, hook_on: hookOn, namespace: "cmp-test-" + Date.now(), position: 0 });
-  if (!/^tes/.test(dep.result.engine_result || "")) throw new Error("Installing failed: " + dep.result.engine_result);
-  await validated(dep.result.hash);
-  log("Installed.");
-  const actual = {};
-  let matches = 0, feesRight = 0;
+  // The issuers of the policy cannot sign here, so the counterparty issues
+  // the policy's currencies for the run. The test hook is the policy's hook
+  // with those issuer addresses swapped, and nothing else changed.
+  if (run.source) {
+    log(`Issued currencies: the counterparty stands in for ${run.stand_in.map((a) => short(a)).join(", ")} as issuer.`);
+    const test = await api("compile", { source: run.source });
+    if (!test.ok || test.warnings.length) throw new Error("The test hook did not build: " + (test.summary || test.warnings.join("; ")));
+    hook = test;
+  }
+  const actual = {}, lines = [];
+  let matches = 0, feesRight = 0, installed = false;
   try {
+    for (const l of run.trust || []) {
+      const name = currencyLabel(l.currency);
+      const had = await api("compliance/line", { rpc: rpc(), address: me, peer: l.issuer, currency: l.currency });
+      await send({ address: me, type: "TrustSet", destination: "", amount: l.limit, currency: l.currency, issuer: l.issuer, no_ripple: true }, null);
+      // A line that was there before the run is left as it is afterwards.
+      if (!had.exists) lines.push(l);
+      log(`Trust line for ${name} from ${short(me)} to the counterparty${had.exists ? " (it existed already and will be kept)" : ""}.`);
+      if (l.fund) { await send({ address: other, type: "Payment", destination: me, amount: l.fund, currency: l.currency, issuer: l.issuer }, null); log(`  ${l.fund} ${name} issued to ${short(me)} for the outgoing cases.`); }
+    }
+    log(`Installing the hook on ${short(me)} in a fresh namespace…`);
+    const dep = await api("deploy", { rpc: rpc(), address: me, wasm: hook.wasm, hook_on: hookOn, namespace: "cmp-test-" + Date.now(), position: 0 });
+    if (!/^tes/.test(dep.result.engine_result || "")) throw new Error("Installing failed: " + dep.result.engine_result);
+    await validated(dep.result.hash);
+    installed = true;
+    log("Installed.");
     for (let i = 0; i < run.cases.length; i++) {
       const c = run.cases[i], want = c.expected;
       log(`${i + 1}/${run.cases.length} ${c.label}`);
@@ -749,9 +768,20 @@ $("run-ledger").onclick = (e) => working(e.target, async () => {
       renderRun(run, actual);
     }
   } finally {
-    log("Removing the test hook…");
-    try { const r = await api("hooks/remove", { rpc: rpc(), address: me, position: 0 }); await validated(r.result.hash); log("Removed."); }
-    catch (err) { log("Could not remove it: " + err.message); }
+    if (installed) {
+      log("Removing the test hook…");
+      try { const r = await api("hooks/remove", { rpc: rpc(), address: me, position: 0 }); await validated(r.result.hash); log("Removed."); }
+      catch (err) { log("Could not remove it: " + err.message); }
+    }
+    // Hand back what is left of the test currencies and close the lines the run opened.
+    for (const l of lines) {
+      try {
+        const left = await api("compliance/line", { rpc: rpc(), address: me, peer: l.issuer, currency: l.currency });
+        if (Number(left.balance) > 0) await send({ address: me, type: "Payment", destination: l.issuer, amount: left.balance, currency: l.currency, issuer: l.issuer }, null);
+        await send({ address: me, type: "TrustSet", destination: "", amount: "0", currency: l.currency, issuer: l.issuer, no_ripple: true }, null);
+        log(`Trust line for ${currencyLabel(l.currency)} closed.`);
+      } catch (err) { log(`Could not close the trust line for ${currencyLabel(l.currency)}: ${err.message}`); }
+    }
   }
   $("run-summary").textContent = `${matches} of ${run.cases.length} match the simulation.` + (run.fees ? ` Fees: ${feesRight} of ${run.cases.length} as estimated.` : "");
   status(`Testnet run done: ${matches} of ${run.cases.length} match the simulation.`, matches === run.cases.length ? "ok" : "err");

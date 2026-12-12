@@ -377,7 +377,14 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                     "on": fires_on(&field("HookOn")),
                 }));
             }
-            Ok(json!({ "balance": info["account_data"]["Balance"], "hooks": hooks }))
+            let data = &info["account_data"];
+            Ok(json!({
+                "balance": data["Balance"],
+                "hooks": hooks,
+                "flags": data["Flags"],
+                // Set once the account has opted in to rewards.
+                "reward_time": data["RewardTime"],
+            }))
         }
         "/api/deploy" => {
             // The page sends the module it compiled. The server's own copy is
@@ -425,6 +432,7 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                     })
                     .collect::<Result<_>>()?,
                 delete: false,
+                collect: body["collect"] == true,
             };
             if options.position > 9 {
                 bail!("position is 0 to 9");
@@ -452,6 +460,7 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 params: Vec::new(),
                 grants: Vec::new(),
                 delete: true,
+                collect: false,
             };
             let (fee, result) = set_hook(text(body, "rpc")?, &account, &[], &options)?;
             Ok(json!({ "fee": fee, "result": summary(&result) }))
@@ -472,6 +481,22 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 }),
                 (_, None, None) => None,
                 _ => bail!("an issued amount needs an amount, a currency and an issuer"),
+            };
+            // A whole number sent as a number or as text; empty is absent.
+            let number = |key: &str| -> Result<Option<u32>> {
+                match &body[key] {
+                    Value::Number(n) => Ok(Some(
+                        n.as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .with_context(|| format!("`{key}` is out of range"))?,
+                    )),
+                    Value::String(s) if !s.trim().is_empty() => Ok(Some(
+                        s.trim()
+                            .parse()
+                            .with_context(|| format!("`{key}` is a whole number"))?,
+                    )),
+                    _ => Ok(None),
+                }
             };
             let kind = match text(body, "type")? {
                 "Payment" => xrpl::Kind::Payment {
@@ -511,9 +536,36 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                         None => None,
                     },
                 },
+                "AccountSet" => {
+                    let (set_flag, clear_flag) = (number("set_flag")?, number("clear_flag")?);
+                    if set_flag.is_none() && clear_flag.is_none() {
+                        bail!("name a flag to set or to clear");
+                    }
+                    xrpl::Kind::AccountSet {
+                        set_flag,
+                        clear_flag,
+                    }
+                }
+                "CronSet" => {
+                    let unset = body["unset"] == true;
+                    let kind = xrpl::Kind::CronSet {
+                        start_time: number("start_time")?,
+                        repeat_count: number("repeat_count")?,
+                        delay_seconds: number("delay_seconds")?,
+                        unset,
+                    };
+                    if !unset && number("start_time")?.is_none() {
+                        bail!("a schedule needs a start time: 0 starts now");
+                    }
+                    kind
+                }
+                "ClaimReward" => xrpl::Kind::ClaimReward {
+                    opt_out: body["opt_out"] == true,
+                },
                 "TrustSet" => xrpl::Kind::TrustSet {
                     limit: issued
                         .context("a trust line needs a limit, a currency and an issuer")?,
+                    no_ripple: body["no_ripple"] == true,
                 },
                 other => bail!("unsupported transaction type `{other}`"),
             };
@@ -675,13 +727,29 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             if me == other {
                 bail!("the counterparty must differ from the regulated account");
             }
-            Ok(compliance::cases(
+            // For a run on a ledger the counterparty stands in for the
+            // issuers of the policy, whose keys are not here: the test hook
+            // differs from the real one in those addresses only.
+            let ledger_only = body["ledger_only"] == true;
+            let mut policy = policy;
+            let replaced = if ledger_only {
+                policy.stand_in(&other)
+            } else {
+                None
+            };
+            let mut run = compliance::cases(
                 &policy,
                 &me,
                 &other,
                 body["time"].as_u64().unwrap_or_else(ledger_time),
-                body["ledger_only"] == true,
-            ))
+                ledger_only,
+                replaced.is_some(),
+            );
+            if let Some(replaced) = replaced.filter(|r| !r.is_empty()) {
+                run["stand_in"] = json!(replaced);
+                run["source"] = json!(compliance::source(&policy));
+            }
+            Ok(run)
         }
         "/api/compliance/fees" => {
             let policy = compliance::Policy::parse(&body["policy"])?;
@@ -702,6 +770,26 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             let party = xrpl::decode_address(text(body, "counterparty")?.trim())
                 .context("the counterparty is not an address")?;
             compliance::approval(&policy, tag, &party, text(body, "amount")?.trim())
+        }
+        "/api/compliance/line" => {
+            // What `account` holds of a currency issued by `peer`.
+            let (account, peer) = (text(body, "address")?, text(body, "peer")?);
+            let currency = xrpl::currency_code(text(body, "currency")?)?;
+            let lines = rpc(
+                text(body, "rpc")?,
+                "account_lines",
+                json!({ "account": account, "peer": peer, "ledger_index": "validated" }),
+            )?;
+            let line = lines["lines"].as_array().into_iter().flatten().find(|l| {
+                l["currency"]
+                    .as_str()
+                    .and_then(|c| xrpl::currency_code(c).ok())
+                    == Some(currency)
+            });
+            Ok(json!({
+                "exists": line.is_some(),
+                "balance": line.map(|l| l["balance"].clone()).unwrap_or(json!("0")),
+            }))
         }
         "/api/compliance/replay" => compliance::replay(text(body, "rpc")?, text(body, "hash")?),
         "/api/compliance/state" => compliance::ledger_state(

@@ -22,6 +22,9 @@ crate-type = ["cdylib"]
 name = "state_counter"
 crate-type = ["cdylib"]
 [[example]]
+name = "claim_reward_cron"
+crate-type = ["cdylib"]
+[[example]]
 name = "foreign_state"
 crate-type = ["cdylib"]
 [[example]]

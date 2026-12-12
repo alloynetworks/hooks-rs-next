@@ -215,9 +215,14 @@ pub struct SetHook<'a> {
     pub grants: Vec<([u8; 32], [u8; 20])>,
     /// Remove the hook at `position` instead of installing one.
     pub delete: bool,
+    /// Install with `hsfCOLLECT`: the hook may run on transactions that
+    /// only touch the account, such as its Cron. The account also needs
+    /// its own collect flag (AccountSet flag 11).
+    pub collect: bool,
 }
 
 const HSF_OVERRIDE: u32 = 1;
+const HSF_COLLECT: u32 = 4;
 
 impl SetHook<'_> {
     /// Canonical binary form: fields ordered by type code, then field code.
@@ -273,7 +278,8 @@ impl SetHook<'_> {
         field_id(&mut o, 1, 20); // HookApiVersion
         o.extend(0u16.to_be_bytes());
         field_id(&mut o, 2, 2); // Flags
-        o.extend(HSF_OVERRIDE.to_be_bytes());
+        let flags = HSF_OVERRIDE | if self.collect { HSF_COLLECT } else { 0 };
+        o.extend(flags.to_be_bytes());
         field_id(&mut o, 5, 20); // HookOn
         o.extend(self.hook_on);
         field_id(&mut o, 5, 32); // HookNamespace
@@ -432,6 +438,12 @@ pub fn currency_code(text: &str) -> Result<[u8; 20]> {
     Ok(out)
 }
 
+/// `rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh`, the account rewards come from.
+pub const GENESIS_ACCOUNT: [u8; 20] = [
+    0xB5, 0xF7, 0x62, 0x79, 0x8A, 0x53, 0xD5, 0x43, 0xA0, 0x14, 0xCA, 0xF8, 0xB2, 0x97, 0xCF, 0xF8,
+    0xF2, 0xF9, 0x37, 0xE8,
+];
+
 /// The transactions the CLI and the web interface can send.
 pub enum Kind {
     Payment {
@@ -448,7 +460,26 @@ pub enum Kind {
         blob: Option<Vec<u8>>,
     },
     /// Sets the limit of a trust line; the issuer is in the amount.
-    TrustSet { limit: Amount },
+    /// With `no_ripple` the line does not ripple on this account's side,
+    /// which an account without DefaultRipple needs before a line at zero
+    /// can be removed from the ledger.
+    TrustSet { limit: Amount, no_ripple: bool },
+    /// Sets or clears one account flag (`asf` numbers).
+    AccountSet {
+        set_flag: Option<u32>,
+        clear_flag: Option<u32>,
+    },
+    /// Schedules the account's Cron: a transaction the ledger raises on the
+    /// account at `start_time` (seconds since 2000, 0 for now) and then
+    /// `repeat_count` more times, `delay_seconds` apart. `unset` removes it.
+    CronSet {
+        start_time: Option<u32>,
+        repeat_count: Option<u32>,
+        delay_seconds: Option<u32>,
+        unset: bool,
+    },
+    /// Opts the account in to rewards or claims them; `opt_out` leaves.
+    ClaimReward { opt_out: bool },
     /// Replaces the signer list of the account.
     SignerListSet {
         quorum: u32,
@@ -476,6 +507,9 @@ impl SimpleTx {
         // Fields go out in canonical order: by type code, then field code.
         let tt: u16 = match &self.kind {
             Kind::Payment { .. } => 0,
+            Kind::AccountSet { .. } => 3,
+            Kind::CronSet { .. } => 93,
+            Kind::ClaimReward { .. } => 98,
             Kind::SignerListSet { .. } => 12,
             Kind::TrustSet { .. } => 20,
             Kind::Invoke { .. } => 99,
@@ -486,6 +520,18 @@ impl SimpleTx {
         if self.network_id > 1024 {
             field_id(&mut o, 2, 1); // NetworkID
             o.extend(self.network_id.to_be_bytes());
+        }
+        let flags: Option<u32> = match &self.kind {
+            Kind::TrustSet {
+                no_ripple: true, ..
+            } => Some(0x0002_0000), // tfSetNoRipple
+            Kind::CronSet { unset: true, .. } => Some(1), // tfCronUnset
+            Kind::ClaimReward { opt_out: true } => Some(1), // tfOptOut
+            _ => None,
+        };
+        if let Some(flags) = flags {
+            field_id(&mut o, 2, 2); // Flags
+            o.extend(flags.to_be_bytes());
         }
         if let Kind::Payment {
             source_tag: Some(tag),
@@ -507,9 +553,37 @@ impl SimpleTx {
         }
         field_id(&mut o, 2, 27); // LastLedgerSequence
         o.extend(self.last_ledger_sequence.to_be_bytes());
+        if let Kind::AccountSet {
+            set_flag,
+            clear_flag,
+        } = &self.kind
+        {
+            if let Some(flag) = set_flag {
+                field_id(&mut o, 2, 33); // SetFlag
+                o.extend(flag.to_be_bytes());
+            }
+            if let Some(flag) = clear_flag {
+                field_id(&mut o, 2, 34); // ClearFlag
+                o.extend(flag.to_be_bytes());
+            }
+        }
         if let Kind::SignerListSet { quorum, .. } = &self.kind {
             field_id(&mut o, 2, 35); // SignerQuorum
             o.extend(quorum.to_be_bytes());
+        }
+        if let Kind::CronSet {
+            start_time,
+            repeat_count,
+            delay_seconds,
+            ..
+        } = &self.kind
+        {
+            for (code, value) in [(93, start_time), (94, repeat_count), (95, delay_seconds)] {
+                if let Some(value) = value {
+                    field_id(&mut o, 2, code); // StartTime, RepeatCount, DelaySeconds
+                    o.extend(value.to_be_bytes());
+                }
+            }
         }
         if let Kind::Payment {
             invoice_id: Some(id),
@@ -523,7 +597,7 @@ impl SimpleTx {
             field_id(&mut o, 6, 1); // Amount
             amount.write(&mut o);
         }
-        if let Kind::TrustSet { limit } = &self.kind {
+        if let Kind::TrustSet { limit, .. } = &self.kind {
             field_id(&mut o, 6, 3); // LimitAmount
             limit.write(&mut o);
         }
@@ -557,6 +631,11 @@ impl SimpleTx {
         if let Some(destination) = destination {
             field_id(&mut o, 8, 3); // Destination
             vl(&mut o, destination)?;
+        }
+        if let Kind::ClaimReward { opt_out: false } = &self.kind {
+            // Rewards are claimed from the genesis account.
+            field_id(&mut o, 8, 4); // Issuer
+            vl(&mut o, &GENESIS_ACCOUNT)?;
         }
         if let Kind::SignerListSet { signers, .. } = &self.kind {
             if !signers.is_empty() {
@@ -775,6 +854,7 @@ mod tests {
                 currency: currency_code("USD").unwrap(),
                 issuer: [9; 20],
             },
+            no_ripple: true,
         };
         let blob = hex::decode(tx.signed_blob(&account).unwrap()).unwrap();
         assert_eq!(blob[..3], [0x12u8, 0x00, 0x14]);
@@ -782,6 +862,8 @@ mod tests {
             .windows(9)
             .position(|w| w == [0x63, 0xD4, 0x83, 0x8D, 0x7E, 0xA4, 0xC6, 0x80, 0x00]);
         assert!(limit.is_some());
+        // Flags, with tfSetNoRipple.
+        assert!(blob.windows(5).any(|w| w == [0x22, 0x00, 0x02, 0x00, 0x00]));
     }
 
     #[test]
@@ -805,6 +887,7 @@ mod tests {
             params: Vec::new(),
             grants: Vec::new(),
             delete: false,
+            collect: false,
         };
         let blob = hex::decode(tx.signed_blob(&account).unwrap()).unwrap();
         assert_eq!(blob[..3], [0x12u8, 0x00, 0x16]);

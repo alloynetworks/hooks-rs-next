@@ -96,6 +96,10 @@ enum Cmd {
         /// Let another hook write this hook's state: <hook hash>:<account>; repeatable
         #[arg(long = "grant")]
         grants: Vec<String>,
+        /// Install with the collect flag, for a hook that runs on the
+        /// account's Cron. The account needs flag 11 as well
+        #[arg(long)]
+        collect: bool,
     },
     /// Remove the hook at a position in the account's hook chain
     Remove {
@@ -107,7 +111,8 @@ enum Cmd {
     },
     /// Send a transaction from the account, wait for it, and show what hooks did
     Send {
-        /// `payment`, `invoke`, `trust` or `signers`
+        /// `payment`, `invoke`, `trust`, `signers`, `account-set`, `cron-set`
+        /// or `claim-reward`
         kind: String,
         /// Destination address (required for a payment)
         #[arg(long)]
@@ -139,6 +144,24 @@ enum Cmd {
         /// Quorum of the signer list
         #[arg(long, default_value_t = 0)]
         quorum: u32,
+        /// Account flag number to set, for `account-set`
+        #[arg(long)]
+        set_flag: Option<u32>,
+        /// Account flag number to clear, for `account-set`
+        #[arg(long)]
+        clear_flag: Option<u32>,
+        /// When the Cron first fires, for `cron-set`: seconds since 2000, 0 for now
+        #[arg(long)]
+        start_time: Option<u32>,
+        /// How many more times the Cron fires, at most 256
+        #[arg(long)]
+        repeat_count: Option<u32>,
+        /// Seconds between two firings of the Cron
+        #[arg(long)]
+        delay_seconds: Option<u32>,
+        /// Remove the schedule (`cron-set`) or leave rewards (`claim-reward`)
+        #[arg(long)]
+        unset: bool,
         /// Hook parameter as name=value; repeatable. Prefix either side with 0x for hex
         #[arg(long = "param")]
         params: Vec<String>,
@@ -182,6 +205,7 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
             position,
             params,
             grants,
+            collect,
         } => {
             let grants = grants
                 .iter()
@@ -203,6 +227,7 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
                 params: parse_params(&params)?,
                 grants,
                 delete: false,
+                collect,
             };
             deploy(account_file, &options, &rpc, example.as_deref())
         }
@@ -215,6 +240,7 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
                 params: Vec::new(),
                 grants: Vec::new(),
                 delete: true,
+                collect: false,
             };
             let acct = load_account(account_file)?;
             let (fee, result) = set_hook(&rpc, &acct, &[], &options)?;
@@ -234,6 +260,12 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
             blob,
             signers,
             quorum,
+            set_flag,
+            clear_flag,
+            start_time,
+            repeat_count,
+            delay_seconds,
+            unset,
             params,
             rpc,
         } => {
@@ -272,6 +304,7 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
                 },
                 "trust" => xrpl::Kind::TrustSet {
                     limit: issued.context("trust needs --amount, --currency and --issuer")?,
+                    no_ripple: false,
                 },
                 "signers" => xrpl::Kind::SignerListSet {
                     quorum,
@@ -284,9 +317,31 @@ fn run(cmd: Cmd, account_file: &Path) -> Result<()> {
                         })
                         .collect::<Result<_>>()?,
                 },
-                other => {
-                    bail!("unknown transaction `{other}`: use payment, invoke, trust or signers")
+                "account-set" => {
+                    if set_flag.is_none() && clear_flag.is_none() {
+                        bail!("account-set needs --set-flag or --clear-flag");
+                    }
+                    xrpl::Kind::AccountSet {
+                        set_flag,
+                        clear_flag,
+                    }
                 }
+                "cron-set" => {
+                    if !unset && start_time.is_none() {
+                        bail!("cron-set needs --start-time (0 starts now) or --unset");
+                    }
+                    xrpl::Kind::CronSet {
+                        start_time,
+                        repeat_count,
+                        delay_seconds,
+                        unset,
+                    }
+                }
+                "claim-reward" => xrpl::Kind::ClaimReward { opt_out: unset },
+                other => bail!(
+                    "unknown transaction `{other}`: use payment, invoke, trust, signers, \
+                     account-set, cron-set or claim-reward"
+                ),
             };
             send(account_file, kind, &params, &rpc)
         }
@@ -604,6 +659,8 @@ pub(crate) struct HookOptions {
     pub params: Vec<(Vec<u8>, Vec<u8>)>,
     pub grants: Vec<([u8; 32], [u8; 20])>,
     pub delete: bool,
+    /// Install with the collect flag, for hooks that run on Cron.
+    pub collect: bool,
 }
 
 /// A namespace is a name hashed with SHA-256, or 32 raw bytes given as hex.
@@ -670,6 +727,7 @@ fn prepare_hook(
         params: options.params.clone(),
         grants: options.grants.clone(),
         delete: options.delete,
+        collect: options.collect,
     };
     tx.fee_drops = match options.fee {
         Some(f) => f,

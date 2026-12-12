@@ -207,3 +207,64 @@ pub fn issued_payment(
         source_tag,
     )
 }
+
+/// Buffer size that fits [`claim_reward`] exactly.
+pub const CLAIM_REWARD_SIZE: usize = 251;
+
+/// `rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh`, the account rewards are claimed
+/// from.
+pub const GENESIS_ACCOUNT: AccountId = [
+    0xB5, 0xF7, 0x62, 0x79, 0x8A, 0x53, 0xD5, 0x43, 0xA0, 0x14, 0xCA, 0xF8, 0xB2, 0x97, 0xCF, 0xF8,
+    0xF2, 0xF9, 0x37, 0xE8,
+];
+
+/// Serializes a ClaimReward for the hook account, ready to pass to
+/// [`etxn::emit`]: it opts the account in to rewards, or claims what has
+/// accrued. Returns the bytes written.
+///
+/// Call [`etxn::reserve`] first. `out` should be [`CLAIM_REWARD_SIZE`]
+/// bytes.
+#[inline(always)]
+pub fn claim_reward(out: &mut [u8]) -> Result<usize> {
+    if out.len() < CLAIM_REWARD_SIZE {
+        return Err(Error::TOO_SMALL);
+    }
+    let seq = ledger::seq()?;
+    let account = hook::account()?;
+    let mut w = Writer {
+        start: out.as_mut_ptr(),
+        at: 0,
+    };
+
+    // TransactionType = ClaimReward
+    w.put([0x12, 0x00, 0x62]);
+    // Flags, Sequence = 0
+    w.u32_field(0x22, 0);
+    w.u32_field(0x24, 0);
+    // FirstLedgerSequence, LastLedgerSequence
+    w.put([0x20, 0x1A]);
+    w.put((seq + 1).to_be_bytes());
+    w.put([0x20, 0x1B]);
+    w.put((seq + 5).to_be_bytes());
+    // Fee, filled in below
+    w.put([0x68]);
+    let fee_at = w.at;
+    w.put(drops_to_amount(0));
+    // SigningPubKey: 33 zero bytes
+    w.put([0x73, 0x21]);
+    w.zeros33();
+    // Account, Issuer
+    w.put([0x81, 0x14]);
+    w.put(account);
+    w.put([0x84, 0x14]);
+    w.put(GENESIS_ACCOUNT);
+    // EmitDetails, written by the host
+    let at = w.at;
+    let tail = unsafe { core::slice::from_raw_parts_mut(w.start.add(at), etxn::DETAILS_SIZE) };
+    let total = at + etxn::details(tail)?;
+
+    let fee = etxn::fee_base(unsafe { core::slice::from_raw_parts(w.start, total) })?;
+    w.at = fee_at;
+    w.put(drops_to_amount(fee));
+    Ok(total)
+}
