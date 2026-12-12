@@ -248,11 +248,11 @@
       </div>
       <div id="approve" hidden>
         <h2>Approve a payment</h2>
-        <p>Sent by the rule's approver to the account above. The approval covers one XAH payment with the counterparty, up to the amount, and is used up by it. An amount of 0 withdraws an open approval.</p>
+        <p>Sent by the rule's approver to the account above. The approval covers one payment in the rule's asset with the counterparty, up to the amount, and is used up by it. An amount of 0 withdraws an open approval.</p>
         <div class="field">
           <label for="a-rule">Rule</label><select id="a-rule"></select>
           <label for="a-party">Counterparty</label><input id="a-party" class="mono" spellcheck="false" placeholder="r…">
-          <label for="a-amount">Up to XAH</label><input id="a-amount" inputmode="decimal">
+          <label for="a-amount">Up to</label><input id="a-amount" inputmode="decimal">
         </div>
         <div class="row"><button class="btn" id="approve-btn">Record approval</button></div>
       </div>
@@ -329,7 +329,7 @@ const KINDS = {
   required_field: { family: "fields", group: "Required fields", title: "Required field", hint: "Tag, invoice ID or parameter", mark: "#", make: () => ({ direction: "in", field: "destination_tag", param: "", above: "" }) },
   no_partial: { family: "fields", title: "No partial payments", hint: "Refuse the partial-payment flag", mark: "½", make: () => ({ direction: "in" }) },
   freeze: { family: "controls", group: "Switches and approvals", title: "Freeze switch", hint: "Stop payments with one transaction", mark: "❄", make: () => ({ direction: "both", frozen: "off" }) },
-  approval: { family: "controls", title: "Approval for large payments", hint: "A second account signs off", mark: "✍", make: () => ({ direction: "out", above: "1000", approver: "" }) },
+  approval: { family: "controls", title: "Approval for large payments", hint: "A second account signs off", mark: "✍", make: () => ({ direction: "out", currency: "XAH", issuer: "", above: "1000", approver: "" }) },
 };
 const lines = (text) => String(text || "").split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
 const assetOf = (line) => { const [currency, issuer] = line.split(/\s+/); return issuer ? { currency, issuer } : { currency }; };
@@ -352,7 +352,7 @@ function wire() {
       if (r.kind === "required_field") Object.assign(out, { field: r.field, param: r.param, above: r.above });
       if (r.kind === "type_block") out.blocked = lines(r.blocked);
       if (r.kind === "freeze") out.frozen = r.frozen === "on";
-      if (r.kind === "approval") Object.assign(out, { above: r.above, approver: (r.approver || "").trim() });
+      if (r.kind === "approval") Object.assign(out, { asset: r.currency && r.currency !== "XAH" ? { currency: r.currency, issuer: r.issuer } : { currency: "XAH" }, above: r.above, approver: (r.approver || "").trim() });
       return out;
     }),
   };
@@ -463,9 +463,11 @@ function renderRules() {
       body.append(field(rule, "frozen", "Switch", { options: [["off", "Off: payments pass"], ["on", "On: payments are refused"]],
         note: (v) => v === "on" ? "Takes effect on the ledger with Install or Sync." : "" }));
     if (rule.kind === "approval")
-      body.append(field(rule, "above", "From XAH", { placeholder: "1000" }),
+      body.append(field(rule, "currency", "Asset", { placeholder: "XAH, USD, EURQ or hex", code: true, note: currencyNote }),
+        field(rule, "issuer", "Issuer", { placeholder: "only for issued assets", addr: true }),
+        field(rule, "above", "From amount", { placeholder: "1000" }),
         field(rule, "approver", "Approver", { placeholder: "r… (an account other than the regulated one)", addr: true,
-          note: () => "Each approval covers one payment to or from one counterparty, up to an amount. Record them under Install." }));
+          note: () => "Covers payments in this asset; add one rule per asset, for example one per stablecoin. Each approval covers one payment with one counterparty, up to an amount. Record them under Install." }));
     const card = el("div", { className: "rule" }, grip,
       el("span", { className: "tag", textContent: "R" + rule.tag }), el("span", { className: "title", textContent: k.title }),
       el("div", { className: "ctl" }, up, down, remove), body, el("div", { className: "verdict", hidden: true }));
@@ -852,7 +854,7 @@ $("state-btn").onclick = (e) => working(e.target, async () => {
   const tags = Object.keys(s.lists);
 if (!tags.length && !s.counters.length && !s.frozen.length && !s.approvals.length) log("Nothing is stored in this namespace.");
   for (const tag of s.frozen) log(`Freeze R${tag}: on`);
-  for (const a of s.approvals) log(`Approval R${a.tag}: ${a.amount} XAH for a payment with ${a.account}`);
+  for (const a of s.approvals) log(`Approval R${a.tag}: ${a.amount}${a.issued ? " of the rule's issued asset" : " XAH"} for a payment with ${a.account}`);
   for (const tag of tags) log(`List R${tag}: ${s.lists[tag].length ? s.lists[tag].join(", ") : "(empty)"}`);
   for (const c of s.counters) log(`Counter R${c.tag}${c.account ? " for " + c.account : ""}: ${c.count} payments, ${c.total} XAH in period ${c.period}`);
   status("Read the ledger state.", "ok");
@@ -863,7 +865,7 @@ function renderApprovals() {
   const rules = policy.rules.filter((r) => r.kind === "approval");
   $("approve").hidden = !rules.length;
   const s = $("a-rule"), keep = s.value; s.textContent = "";
-  for (const r of rules) s.append(el("option", { value: r.tag, textContent: `R${r.tag}: from ${r.above} XAH, approver ${short((r.approver || "").trim())}` }));
+  for (const r of rules) s.append(el("option", { value: r.tag, textContent: `R${r.tag}: from ${r.above} ${currencyLabel(r.currency || "XAH")}, approver ${short((r.approver || "").trim())}` }));
   if ([...s.options].some((o) => o.value === keep)) s.value = keep;
 }
 $("approve-btn").onclick = (e) => working(e.target, async () => {
@@ -871,16 +873,15 @@ $("approve-btn").onclick = (e) => working(e.target, async () => {
   if (!rule) throw new Error("The policy has no approval rule.");
   const approver = (rule.approver || "").trim(), account = $("i-account").value, party = $("a-party").value.trim();
   if (!held(approver)) throw new Error("This tool does not hold the approver's key. The approver sends the Invoke from their own wallet with the parameters CAPR, CACC and CAMT.");
-  const xah = $("a-amount").value.trim();
-  if (!/^\d+(\.\d{1,6})?$/.test(xah)) throw new Error("The amount is XAH with at most 6 decimal places.");
-  const amount = BigInt(xah.split(".")[0]) * 1000000n + BigInt(((xah.split(".")[1] || "") + "000000").slice(0, 6));
+  const amount = $("a-amount").value.trim();
+  // The server writes the amount as the hook reads it: drops, or the issued currency's number format.
+  const a = await api("compliance/approval", { policy: wire(), rule: rule.tag, counterparty: party, amount });
   await guardNetwork("Record this approval");
   const log = installLog();
-  const t = await send({ address: approver, type: "Invoke", destination: account, params: [
-    { name: "CAPR", value: byte(rule.tag) }, { name: "CACC", value: "0x" + await accountHex(party) }, { name: "CAMT", value: "0x" + amount.toString(16).padStart(16, "0") }] }, null);
+  const t = await send({ address: approver, type: "Invoke", destination: account, params: a.params }, null);
   const h = hookResult(t, account);
   if (!h || h.verdict !== "accept") throw new Error(`The hook did not record the approval: ${h ? h.message : t.result}`);
-  log(amount ? `Approval R${rule.tag}: ${xah} XAH for one payment with ${party} (fee ${drops(t.fee)}).` : `Approval R${rule.tag} for ${party} withdrawn.`);
+  log(a.withdraws ? `Approval R${rule.tag} for ${party} withdrawn.` : `Approval R${rule.tag}: ${amount} ${currencyLabel((rule.currency || "XAH").trim())} for one payment with ${party} (fee ${drops(t.fee)}).`);
   status("Approval recorded.", "ok");
 });
 

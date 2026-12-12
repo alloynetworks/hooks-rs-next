@@ -25,7 +25,7 @@ transactions, outgoing ones, or both.
 | Required field | the payment carries a destination tag, a source tag, an invoice ID, a memo or a named parameter; optionally only from an XAH amount upwards |
 | No partial payments | the payment does not set the partial-payment flag |
 | Freeze switch | the rule's switch is off |
-| Approval for large payments | the XAH payment is below the rule's amount, or the rule's approver has approved a payment with this counterparty of at least that size |
+| Approval for large payments | the payment is in another asset than the rule's, or below the rule's amount, or the rule's approver has approved a payment with this counterparty of at least that size |
 
 An issued asset is a currency and its issuer. Write the currency as three
 characters (`USD`), as a longer name (`EURQ`) or as its 40-digit hex code.
@@ -41,7 +41,8 @@ blocked.
 A freeze switch stops payments in its direction with one transaction and
 without reinstalling anything. An approval covers one payment: it names the
 counterparty and an amount, the payment may be for less, and the payment
-uses it up.
+uses it up. An approval rule covers one asset, XAH or an issued currency
+such as a stablecoin; add one rule per asset.
 
 Rules are checked from top to bottom. The first rule that fails rolls the
 transaction back. The rule's number is the hook's return code and starts its
@@ -117,8 +118,9 @@ number).
 
 An approval is an Invoke sent by the rule's approver to the regulated
 account with `CAPR` (the rule's number, one byte), `CACC` (the
-counterparty's 20-byte account ID) and `CAMT` (the approved amount in
-drops, 8 bytes, big-endian; zero withdraws an open approval). An Invoke
+counterparty's 20-byte account ID) and `CAMT` (the approved amount, 8
+bytes, big-endian: drops for XAH, the amount as an XFL for an issued
+currency; zero withdraws an open approval). An Invoke
 with `CAPR` from any other account is rolled back. **Approve a payment**
 sends it when this tool holds the approver's key.
 
@@ -142,7 +144,8 @@ and counterparty.
 - Amount and asset rules look at what a payment delivers. A cross-currency
   payment spends something else; add "No cross-currency payments" if what
   leaves the account matters.
-- Approvals cover XAH payments. Issued-currency payments pass the rule.
+- An approval rule covers its one asset. Payments in any other asset pass
+  it, so pair the rules with "Allowed assets" to keep other assets out.
 - The approver is one account, fixed when the policy is installed. A freeze
   switch is moved by the regulated account itself, so it guards against
   mistakes and outside events, not against that account's key holder.

@@ -109,9 +109,14 @@ enum Kind {
     /// Payments are refused while the rule's switch is on. `frozen` is how
     /// the policy wants the switch; the switch itself is hook state.
     Freeze { frozen: bool },
-    /// XAH payments from an amount upwards need an approval, recorded
-    /// beforehand by the approver and used up by the payment.
-    Approval { approver: AccountId, above: u64 },
+    /// Payments in one asset from an amount upwards need an approval,
+    /// recorded beforehand by the approver and used up by the payment.
+    /// Amounts are drops, or XFL for an issued asset.
+    Approval {
+        approver: AccountId,
+        asset: Asset,
+        above: u64,
+    },
     /// Transactions of these types are refused.
     TypeBlock { blocked: Vec<u32> },
     /// A payment must not spend one currency to deliver another.
@@ -170,7 +175,7 @@ pub struct SimState {
     counters: BTreeMap<(u8, AccountId), Counter>,
     /// The freeze rules whose switch is on.
     frozen: BTreeSet<u8>,
-    /// Open approvals: rule tag and counterparty to drops.
+    /// Open approvals: rule tag and counterparty to drops, or to an XFL.
     approvals: BTreeMap<(u8, AccountId), u64>,
 }
 
@@ -259,6 +264,31 @@ fn xfl_text(raw: u64) -> String {
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     } else {
         s
+    }
+}
+
+/// Whether a stored approval is an XFL. The XFL of a positive number has
+/// bit 62 set, which no amount of drops reaches.
+fn is_xfl(raw: u64) -> bool {
+    raw >> 62 == 1
+}
+
+fn approved_text(raw: u64) -> String {
+    if is_xfl(raw) {
+        xfl_text(raw)
+    } else {
+        xah_text(raw)
+    }
+}
+
+fn asset_label(a: &Asset) -> String {
+    match a {
+        Asset::Xah => "XAH".to_string(),
+        Asset::Issued { currency, issuer } => format!(
+            "{} issued by {}",
+            currency_text(currency),
+            xrpl::encode_address(issuer)
+        ),
     }
 }
 
@@ -456,13 +486,18 @@ impl Policy {
                 frozen: r["frozen"] == true,
             },
             "approval" => {
+                let asset = asset(&r["asset"])?;
                 let above = text_of(&r["above"])
-                    .map(|t| drops(&t))
+                    .map(|t| match asset {
+                        Asset::Xah => drops(&t),
+                        _ => xfl(&t),
+                    })
                     .transpose()?
                     .filter(|d| *d > 0)
-                    .context("set the XAH amount from which an approval is needed")?;
+                    .context("set the amount from which an approval is needed")?;
                 Kind::Approval {
                     approver: address(&r["approver"], "the approver")?,
+                    asset,
                     above,
                 }
             }
@@ -746,7 +781,11 @@ impl SimState {
             let amount = text_of(&a["amount"]).unwrap_or_else(|| "0".into());
             state.approvals.insert(
                 (tag, address(&a["account"], "an approval's account")?),
-                drops(&amount)?,
+                if a["issued"] == true {
+                    xfl(&amount)?
+                } else {
+                    drops(&amount)?
+                },
             );
         }
         Ok(state)
@@ -785,7 +824,8 @@ impl SimState {
                 json!({
                     "tag": tag,
                     "account": xrpl::encode_address(account),
-                    "amount": xah_text(*amount),
+                    "amount": approved_text(*amount),
+                    "issued": is_xfl(*amount),
                 })
             })
             .collect();
@@ -1076,17 +1116,26 @@ pub fn evaluate(
                         pass("the freeze switch is off")
                     }
                 }
-                Kind::Approval { above, .. } => match xah_drops {
-                    Some(d) if d >= *above => match state.approvals.get(&(rule.tag, party)) {
-                        None => fail(NEEDS_APPROVAL),
-                        Some(approved) if d > *approved => fail(ABOVE_APPROVED),
-                        Some(_) => {
-                            used.push((rule.tag, party));
-                            pass("the payment was approved")
+                Kind::Approval { asset, above, .. } => match amount {
+                    Some(a) if asset_of(a) == *asset => {
+                        let value = match a {
+                            Amount::Xah(d) => *d,
+                            Amount::Issued { value, .. } => *value,
+                        };
+                        if value < *above {
+                            skip("amount is below the approval threshold")
+                        } else {
+                            match state.approvals.get(&(rule.tag, party)) {
+                                None => fail(NEEDS_APPROVAL),
+                                Some(approved) if value > *approved => fail(ABOVE_APPROVED),
+                                Some(_) => {
+                                    used.push((rule.tag, party));
+                                    pass("the payment was approved")
+                                }
+                            }
                         }
-                    },
-                    Some(_) => skip("amount is below the approval threshold"),
-                    None => skip("not an XAH payment"),
+                    }
+                    _ => skip("payment is in another asset"),
                 },
                 Kind::TypeBlock { blocked } => {
                     if blocked.contains(&tx.tt) {
@@ -1219,9 +1268,14 @@ fn describe(rule: &Rule) -> String {
         ),
         Kind::NoPartial => "no partial payments".to_string(),
         Kind::Freeze { .. } => "no payments while the freeze switch is on".to_string(),
-        Kind::Approval { approver, above } => format!(
-            "a payment from {} XAH needs an approval by {}",
-            xah_text(*above),
+        Kind::Approval {
+            approver,
+            asset,
+            above,
+        } => format!(
+            "a payment from {} {} needs an approval by {}",
+            approved_text(*above),
+            asset_label(asset),
             xrpl::encode_address(approver)
         ),
         Kind::TypeBlock { blocked } => format!(
@@ -1569,8 +1623,8 @@ pub fn source(policy: &Policy) -> String {
                  if state::get(&key, &mut flag).is_ok() {{\n                {}\n            }}",
                 stop(FROZEN)
             ),
-            Kind::Approval { above, .. } => format!(
-                "if xah && value >= {above} {{\n                \
+            Kind::Approval { asset, above, .. } => format!(
+                "if {} && value >= {above} {{\n                \
                  let mut key = [0u8; 32];\n                key[0] = b'A';\n                key[1] = {tag};\n                \
                  key[12..].copy_from_slice(party);\n                \
                  let mut approved = [0u8; 8];\n                \
@@ -1578,6 +1632,7 @@ pub fn source(policy: &Policy) -> String {
                  if value > u64::from_be_bytes(approved) {{\n                    {}\n                }}\n                \
                  // An approval covers one payment.\n                \
                  let _ = state::delete(&key);\n            }}",
+                is_asset(asset),
                 stop(NEEDS_APPROVAL),
                 stop(ABOVE_APPROVED)
             ),
@@ -1911,26 +1966,47 @@ pub fn cases(
                 case.frozen = Some(tag);
                 push(case, "payment while the freeze switch is on");
             }
-            Kind::Approval { above, .. } => {
-                if let Some(Amount::Xah(d)) = case.tx.amount.clone() {
-                    {
-                        let value = d.max(*above);
-                        let local = case.local_only.or(if value > 100_000_000 {
-                            Some(LARGE_ONLY_LOCAL)
-                        } else {
-                            None
-                        });
-                        let mut approved = baseline(out);
-                        approved.target = Some(tag);
-                        approved.tx.amount = Some(Amount::Xah(value));
-                        approved.local_only = local;
-                        case.tx.amount = Some(Amount::Xah(value));
-                        case.local_only = local;
-                        case.unapproved = Some(tag);
-                        push(case, "payment without an approval");
-                        push(approved, "approved payment");
+            Kind::Approval { asset, above, .. } => {
+                // A payment in the rule's asset, at the threshold or at the
+                // compliant amount if that is larger.
+                let (amount, local) = match (asset, &case.tx.amount) {
+                    (Asset::Xah, Some(Amount::Xah(d))) => {
+                        let value = (*d).max(*above);
+                        let large = (value > 100_000_000).then_some(LARGE_ONLY_LOCAL);
+                        (Amount::Xah(value), case.local_only.or(large))
                     }
-                }
+                    (Asset::Xah, _) => (
+                        Amount::Xah(*above),
+                        (*above > 100_000_000).then_some(LARGE_ONLY_LOCAL),
+                    ),
+                    (Asset::Issued { currency, issuer }, held) => {
+                        let value = match held {
+                            Some(Amount::Issued {
+                                value,
+                                currency: c,
+                                issuer: i,
+                            }) if c == currency && i == issuer => (*value).max(*above),
+                            _ => *above,
+                        };
+                        (
+                            Amount::Issued {
+                                value,
+                                currency: *currency,
+                                issuer: *issuer,
+                            },
+                            Some(ISSUED_ONLY_LOCAL),
+                        )
+                    }
+                };
+                let mut approved = baseline(out);
+                approved.target = Some(tag);
+                approved.tx.amount = Some(amount.clone());
+                approved.local_only = local;
+                case.tx.amount = Some(amount);
+                case.local_only = local;
+                case.unapproved = Some(tag);
+                push(case, "payment without an approval");
+                push(approved, "approved payment");
             }
             Kind::TypeBlock { blocked } => {
                 if blocked.contains(&TT_INVOKE) {
@@ -1960,18 +2036,36 @@ pub fn cases(
         }
     }
 
-    // The approvals a transaction needs, as (rule, approver, drops).
+    // The approvals a transaction needs, as (rule, approver, drops or XFL).
     let due = |tx: &Tx| -> Vec<(u8, AccountId, u64)> {
         let out = tx.account == *me;
-        let (TT_PAYMENT, Some(Amount::Xah(d))) = (tx.tt, &tx.amount) else {
+        let (TT_PAYMENT, Some(amount)) = (tx.tt, &tx.amount) else {
             return Vec::new();
+        };
+        let (paid, value) = match amount {
+            Amount::Xah(d) => (Asset::Xah, *d),
+            Amount::Issued {
+                value,
+                currency,
+                issuer,
+            } => (
+                Asset::Issued {
+                    currency: *currency,
+                    issuer: *issuer,
+                },
+                *value,
+            ),
         };
         policy
             .rules
             .iter()
             .filter(|r| applies(r, out))
             .filter_map(|r| match &r.kind {
-                Kind::Approval { approver, above } if d >= above => Some((r.tag, *approver, *d)),
+                Kind::Approval {
+                    approver,
+                    asset,
+                    above,
+                } if *asset == paid && value >= *above => Some((r.tag, *approver, value)),
                 _ => None,
             })
             .collect()
@@ -2059,7 +2153,7 @@ pub fn cases(
             }
             setup.push((
                 match want {
-                    Some(d) => format!("approval R{tag}: {} XAH approved", xah_text(d)),
+                    Some(d) => format!("approval R{tag}: {} approved", approved_text(d)),
                     None => format!("approval R{tag}: withdrawn"),
                 },
                 invoke(
@@ -2305,6 +2399,35 @@ pub fn ledger_state(rpc_url: &str, account: &str, namespace: &[u8; 32]) -> Resul
         }
     }
     Ok(state.to_json())
+}
+
+/// The Invoke that records an approval under rule `tag` for one payment
+/// with `party` of up to `amount`, in the rule's asset. Zero withdraws.
+pub fn approval(policy: &Policy, tag: u8, party: &AccountId, amount: &str) -> Result<Value> {
+    let (approver, asset) = policy
+        .rules
+        .iter()
+        .find_map(|r| match &r.kind {
+            Kind::Approval {
+                approver, asset, ..
+            } if r.tag == tag => Some((approver, asset)),
+            _ => None,
+        })
+        .with_context(|| format!("R{tag} is not an approval rule"))?;
+    let raw = match asset {
+        Asset::Xah => drops(amount)?,
+        _ => xfl(amount)?,
+    };
+    Ok(json!({
+        "approver": xrpl::encode_address(approver),
+        "asset": asset_label(asset),
+        "withdraws": raw == 0,
+        "params": [
+            { "name": "CAPR", "value": format!("0x{tag:02X}") },
+            { "name": "CACC", "value": format!("0x{}", hex::encode_upper(party)) },
+            { "name": "CAMT", "value": format!("0x{raw:016X}") },
+        ],
+    }))
 }
 
 /// The ledger's fee for a transaction with nothing extra on it, in drops.
@@ -2611,6 +2734,68 @@ mod tests {
         evaluate(&p, &me, &approve(APPROVER, 60_000_000), &mut state, 0);
         evaluate(&p, &me, &approve(APPROVER, 0), &mut state, 0);
         assert!(!evaluate(&p, &me, &pay(ME, OTHER, "60"), &mut state, 0).accept);
+    }
+
+    #[test]
+    fn approvals_cover_an_issued_currency() {
+        const APPROVER: &str = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe";
+        let p = policy(json!([
+            { "tag": 3, "kind": "approval", "direction": "out", "above": "1000", "approver": APPROVER,
+              "asset": { "currency": "EURQ", "issuer": OTHER } },
+        ]));
+        let me = xrpl::decode_address(ME).unwrap();
+        let other = xrpl::decode_address(OTHER).unwrap();
+        let eurq = |amount: &str, issuer: &str| {
+            Tx::parse(&json!({
+                "type": "Payment", "account": ME, "destination": OTHER, "amount": amount,
+                "currency": "EURQ", "issuer": issuer,
+            }))
+            .unwrap()
+        };
+        let mut state = SimState::default();
+        assert!(evaluate(&p, &me, &eurq("999.99", OTHER), &mut state, 0).accept);
+        // XAH and the same code from another issuer are other assets.
+        assert!(evaluate(&p, &me, &pay(ME, OTHER, "5000"), &mut state, 0).accept);
+        assert!(evaluate(&p, &me, &eurq("5000", APPROVER), &mut state, 0).accept);
+        let o = evaluate(&p, &me, &eurq("1000", OTHER), &mut state, 0);
+        assert_eq!(o.message, "R3: payment needs an approval");
+
+        let a = approval(&p, 3, &other, "2500.5").unwrap();
+        assert_eq!(a["approver"], APPROVER);
+        let record = invoke_tx(APPROVER, Some(ME), a["params"].clone());
+        assert_eq!(
+            evaluate(&p, &me, &record, &mut state, 0).message,
+            APPROVAL_RECORDED
+        );
+        // The state reads back in the currency's own units.
+        let shown = state.to_json();
+        assert_eq!(shown["approvals"][0]["amount"], "2500.5");
+        assert_eq!(shown["approvals"][0]["issued"], true);
+        assert_eq!(SimState::parse(&shown).unwrap().to_json(), shown);
+        let o = evaluate(&p, &me, &eurq("2500.51", OTHER), &mut state, 0);
+        assert_eq!(o.message, "R3: payment is above the approved amount");
+        assert!(evaluate(&p, &me, &eurq("2500.5", OTHER), &mut state, 0).accept);
+        assert!(!evaluate(&p, &me, &eurq("2500.5", OTHER), &mut state, 0).accept);
+        assert!(source(&p).contains("if (issued && eq20(currency, &["));
+
+        let run = cases(&p, &me, &other, 0, false);
+        let labels: Vec<String> = run["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} {}",
+                    c["label"],
+                    c["expected"]["verdict"].as_str().unwrap()
+                )
+            })
+            .collect();
+        assert!(
+            labels.contains(&"\"R3: payment without an approval\" rollback".to_string()),
+            "{labels:?}"
+        );
+        assert!(labels.contains(&"\"R3: approved payment\" accept".to_string()));
     }
 
     #[test]

@@ -696,6 +696,13 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
                 .collect::<Result<Vec<_>>>()?;
             Ok(compliance::fees(&policy, worst_case, &txs))
         }
+        "/api/compliance/approval" => {
+            let policy = compliance::Policy::parse(&body["policy"])?;
+            let tag = body["rule"].as_u64().context("missing `rule`")? as u8;
+            let party = xrpl::decode_address(text(body, "counterparty")?.trim())
+                .context("the counterparty is not an address")?;
+            compliance::approval(&policy, tag, &party, text(body, "amount")?.trim())
+        }
         "/api/compliance/replay" => compliance::replay(text(body, "rpc")?, text(body, "hash")?),
         "/api/compliance/state" => compliance::ledger_state(
             text(body, "rpc")?,
