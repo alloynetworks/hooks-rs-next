@@ -280,6 +280,10 @@
 
     <div class="view on" id="v-deploy"><div class="scroll">
       <p class="hint" id="compiled-note" style="margin:0 0 12px"></p>
+      <div class="field"><span class="label">Or install a compiled file</span>
+        <div class="line"><input type="file" id="d-file" accept=".wasm,application/wasm" hidden><button class="btn small" id="d-file-pick" type="button">Choose .wasm file…</button><button class="btn ghost small" id="d-file-clear" type="button" hidden>Use the editor instead</button></div>
+        <p class="hint" id="d-file-note"></p>
+      </div>
       <div class="setup" id="setup" hidden><span class="label">Setup for this hook</span><ol id="setup-steps"></ol><p class="hint" id="setup-after"></p></div>
       <div class="field"><label class="label" for="d-account">Install on account</label><div class="line"><select id="d-account" class="account-select"></select></div></div>
       <div class="field"><span class="label">Fires on</span>
@@ -1002,6 +1006,26 @@ function track(r, title, involved) {
 }
 $("set-hook").onclick = (e) => working(e.currentTarget, install);
 /* The SetHook as the Deploy tab describes it. Compiles first if the open tab changed. */
+/* A compiled hook chosen from disk, installed instead of the editor's. */
+let picked = null;
+$("d-file-pick").onclick = () => $("d-file").click();
+$("d-file").onchange = async () => {
+  const file = $("d-file").files[0];
+  $("d-file").value = "";
+  if (!file) return;
+  try {
+    if (file.size > 65535) throw new Error("that file is larger than a hook can be");
+    const wasm = [...new Uint8Array(await file.arrayBuffer())].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const info = await api("wasm/inspect", { wasm });
+    picked = { name: file.name, wasm };
+    $("d-file-note").textContent = `${file.name}: ${info.bytes} bytes, hash ${info.hash}. Installed as it is; the editor is not used. Set "Fires on" and any parameters as its author says.`
+      + info.warnings.map((w) => ` Warning: ${w}.`).join("");
+    $("d-file-clear").hidden = false;
+    $("d-quote").textContent = "";
+    status(`${file.name} chosen for install`, "ok");
+  } catch (e) { status(e.message, "err"); }
+};
+$("d-file-clear").onclick = () => { picked = null; $("d-file-note").textContent = ""; $("d-file-clear").hidden = true; $("d-quote").textContent = ""; };
 async function deployBody() {
   const address = $("d-account").value;
   const hook_on = [...document.querySelectorAll("#types input:checked")].map((c) => c.value);
@@ -1009,18 +1033,20 @@ async function deployBody() {
   const grants = [...$("d-grants").querySelectorAll(".grant")].map((g) => ({ hash: g.children[0].value.trim(), account: g.children[1].value.trim() })).filter((g) => g.hash || g.account);
   const fee = $("d-fee").value ? Number($("d-fee").value) : null;
   const position = Number($("d-position").value) || 0;
-  // Always install what is in the open tab, as it is now.
-  if (!fresh()) { await compile(); if (!fresh()) throw new Error(`${files[active].name}.rs did not compile`); }
+  // A chosen file is installed as it is; otherwise what is in the open
+  // tab, as it is now.
+  if (!picked && !fresh()) { await compile(); if (!fresh()) throw new Error(`${files[active].name}.rs did not compile`); }
   if (!hook_on.length) throw new Error("choose at least one transaction type under Fires on");
-  return { rpc: rpc(), wasm: lastWasm, address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee, collect: $("d-collect").checked };
+  return { rpc: rpc(), wasm: picked ? picked.wasm : lastWasm, address, hook_on, namespace: $("d-namespace").value, position, params: await readParams("d-params"), grants, fee, collect: $("d-collect").checked };
 }
 async function install() {
   try {
     const body = await deployBody();
-    if (!await proceed(`Installs ${files[active].name}.rs on ${nameOf(body.address)}.`)) return;
+    const what = picked ? picked.name : `${files[active].name}.rs`;
+    if (!await proceed(`Installs ${what} on ${nameOf(body.address)}.`)) return;
     status("Installing hook", "busy");
     const r = await api("deploy", body);
-    track(r, `SetHook · ${builtFile}.rs on ${nameOf(body.address)} at ${body.position}`, [body.address]);
+    track(r, `SetHook · ${picked ? picked.name : builtFile + ".rs"} on ${nameOf(body.address)} at ${body.position}`, [body.address]);
   } catch (e) { status(e.message, "err"); }
 }
 
@@ -1035,7 +1061,7 @@ async function quote(button, box, work) {
 $("quote-hook").onclick = (e) => quote(e.currentTarget, $("d-quote"), async () => {
   const q = await api("deploy", Object.assign(await deployBody(), { quote: true, fee: null }));
   return [el("b", { textContent: `${dropsText(q.fee)} (${xah(q.fee)})` }),
-    ` to install ${builtFile}.rs, ${q.bytes.toLocaleString()} bytes, on ${nameOf($("d-account").value)}: the node's price for this SetHook. `
+    ` to install ${picked ? picked.name : builtFile + ".rs"}, ${q.bytes.toLocaleString()} bytes, on ${nameOf($("d-account").value)}: the node's price for this SetHook. `
     + (lastCost ? `Once installed, every transaction it fires on costs its sender ${dropsText(lastCost.run)} more.` : "")];
 });
 $("quote-test").onclick = (e) => quote(e.currentTarget, $("t-quote"), async () => {

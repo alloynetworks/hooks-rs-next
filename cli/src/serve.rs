@@ -330,6 +330,32 @@ fn api(state: &mut State, url: &str, body: &Value) -> Result<Value> {
             "compiled": state.wasm.as_ref().map(Vec::len),
         })),
         "/api/compile" => compile(state, text(body, "source")?),
+        "/api/wasm/inspect" => {
+            // A compiled hook the user picked from disk: what it is, and
+            // what the ledger would object to, before anything is paid.
+            let bytes = hex::decode(text(body, "wasm")?).context("the file is sent as hex")?;
+            if !bytes.starts_with(b"\0asm") {
+                bail!("that is not a WebAssembly file");
+            }
+            let (_, report) =
+                wasm::clean(&bytes).context("that is not a hook the ledger would take")?;
+            let mut warnings = report.warnings();
+            if !report.dropped_exports.is_empty() {
+                warnings.push(format!(
+                    "the file exports more than a hook may ({}): the ledger may refuse it",
+                    report.dropped_exports.join(" ")
+                ));
+            }
+            Ok(json!({
+                "bytes": bytes.len(),
+                "hash": hex::encode_upper(crate::hook_hash(&bytes)),
+                "functions": report.functions,
+                "loops": report.loops,
+                "depth": report.max_depth,
+                "worst_case": report.worst_case,
+                "warnings": warnings,
+            }))
+        }
         "/api/accounts/create" => {
             let account = xrpl::Account::generate()?;
             add_account(state, text(body, "name")?, &account)

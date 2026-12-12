@@ -212,6 +212,9 @@ Starts a local workbench at `http://127.0.0.1:4300`:
   depth and execution budget.
 - **Deploy**: trigger types, namespace, position, install parameters and
   grants for the compiled hook.
+- **Or install a compiled file**, on the Deploy tab: pick a `.wasm` from
+  disk, for example one downloaded here earlier. It is checked, its hash
+  shown, and installed as it is instead of what is in the editor.
 - **Test**: send a Payment, Invoke, TrustSet, AccountSet, CronSet or
   ClaimReward, with hook parameters.
 - **Fees**: each build shows what the hook costs, about 500 drops per byte
